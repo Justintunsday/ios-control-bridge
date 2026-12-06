@@ -5,6 +5,10 @@ description: 通过 iOS Control Bridge 或已有终端通道查询和调整已�
 
 # iOS Control Bridge
 
+在已配置 `ioscontrol` 的 OpenCode 对话中，设置和系统服务直接调用该 MCP。
+不清楚操作名称或当前可用范围时，先调用 `ioscontrol.capabilities`。
+对应工具不可用或写入未核实时，返回状态和原因，保留现有写入校验。
+
 把自然语言请求映射为有依据的设备操作。默认用简体中文，先给结论，再给观测时间、来源、范围和未完成的部分。
 
 ## 硬性规则：设备写入先走 iosctl

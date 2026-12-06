@@ -144,26 +144,35 @@ python3 -B bin/iosctl call settings.set --params '{"setting":"brightness","value
 python3 -B bin/iosctl call settings.get --params '{"setting":"brightness"}'
 ```
 
-### Direct settings tools for OpenCode
+### Direct iPhone tools for OpenCode
 
-With `icb-settings` built and installed on the iPhone, register this local MCP
-server in the configuration used by on-device OpenCode. Use your actual
-installation path if it differs.
+Register the local MCP server in the configuration used by on-device OpenCode.
+The stdio entry point exposes the implemented `iosctl` operations in the
+installed bridge. Native tools require their corresponding helpers on the iPhone.
+Use the actual installation path and keep the other configuration entries.
 
 ```json
 {
   "mcp": {
-    "ioscontrol": {
-      "type": "local",
-      "command": ["/var/jb/usr/bin/python3", "-B", "/var/jb/usr/lib/ios-control-bridge/bin/iosctl-settings-mcp"],
-      "enabled": true
+    "servers": {
+      "ioscontrol": {
+        "type": "local",
+        "command": ["/var/jb/usr/bin/python3", "-B", "/var/jb/usr/lib/ios-control-bridge/bin/iosctl-settings-mcp"],
+        "timeout": {"startup": 10000, "catalog": 10000, "execution": 900000}
+      }
     }
-  }
+  },
+  "policies": [
+    {"action": "mcp.use", "resource": "iosremote", "effect": "deny"},
+    {"action": "skill.use", "resource": "mobile-use", "effect": "deny"}
+  ]
 }
 ```
 
-After reloading OpenCode, use `get_setting` and `set_setting` from the
-`ioscontrol` tool catalog. Code Mode shows these as `ioscontrol.get_setting`
+The example applies a direct-only policy to this OpenCode server. After reloading,
+call `ioscontrol.capabilities` to see the installed operations, their tool names
+and their runtime readiness. Tools such as `ioscontrol.alarms_list` use the same
+validated operations as the CLI. The two settings tools are `ioscontrol.get_setting`
 and `ioscontrol.set_setting`. For VoiceOver,
 use `{"setting":"voiceover","value":true}` to enable it. A change is confirmed
 only when the requested state matches the readback. Follow any confirmation
