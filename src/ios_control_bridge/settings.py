@@ -12,13 +12,18 @@ from .result import EXIT_CODES, result
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 NATIVE_SCHEMA = "ios-control-bridge.settings.v1"
-NATIVE_SETTINGS = ("volume", "brightness")
-BOOLEAN_SETTINGS = ("low_power", "orientation_lock")
+FRACTION_SETTINGS = ("volume", "brightness")
+NATIVE_BOOLEAN_SETTINGS = ("voiceover",)
+NATIVE_SETTINGS = FRACTION_SETTINGS + NATIVE_BOOLEAN_SETTINGS
+BRIDGE_BOOLEAN_SETTINGS = ("low_power", "orientation_lock")
+BOOLEAN_SETTINGS = BRIDGE_BOOLEAN_SETTINGS + NATIVE_BOOLEAN_SETTINGS
 READ_ONLY_SETTINGS = ("wifi", "airplane", "bluetooth")
-SUPPORTED_SETTINGS = NATIVE_SETTINGS + BOOLEAN_SETTINGS + READ_ONLY_SETTINGS
+WRITABLE_SETTINGS = NATIVE_SETTINGS + BRIDGE_BOOLEAN_SETTINGS
+SUPPORTED_SETTINGS = FRACTION_SETTINGS + BRIDGE_BOOLEAN_SETTINGS + READ_ONLY_SETTINGS + NATIVE_BOOLEAN_SETTINGS
 SETTING_SOURCES = {
     "volume": "AVSystemController",
     "brightness": "BrightnessSystemClient",
+    "voiceover": "libAccessibility",
     "low_power": "ellekit.springboard",
     "orientation_lock": "ellekit.springboard",
     "wifi": "ellekit.springboard",
@@ -43,7 +48,7 @@ def available_settings():
     if helper_path().is_file():
         settings.extend(NATIVE_SETTINGS)
     if ellekit_bridge.available():
-        settings.extend(BOOLEAN_SETTINGS)
+        settings.extend(BRIDGE_BOOLEAN_SETTINGS)
         settings.extend(READ_ONLY_SETTINGS)
     return settings
 
@@ -63,13 +68,19 @@ def _runtime_gate(operation, setting, request_id):
         return result(operation, "unavailable", reason="unverified_os_build", request_id=request_id)
     if setting in NATIVE_SETTINGS and not helper_path().is_file():
         return result(operation, "unavailable", reason="native_helper_missing", request_id=request_id)
-    if setting in BOOLEAN_SETTINGS + READ_ONLY_SETTINGS and not ellekit_bridge.available():
+    if setting in BRIDGE_BOOLEAN_SETTINGS + READ_ONLY_SETTINGS and not ellekit_bridge.available():
         return result(operation, "unavailable", reason="ellekit_bridge_unavailable", request_id=request_id)
     return None
 
 
 def _number(value):
     return type(value) in (int, float) and math.isfinite(value)
+
+
+def _valid_native_value(setting, value):
+    if setting in NATIVE_BOOLEAN_SETTINGS:
+        return type(value) is bool
+    return _number(value) and 0.0 <= value <= 1.0
 
 
 def _invoke(arguments, operation, request_id, expected_source):
@@ -88,14 +99,16 @@ def _invoke(arguments, operation, request_id, expected_source):
         return None, result(operation, "error", reason="invalid_native_json", request_id=request_id)
     if not isinstance(payload, dict) or payload.get("schema") != NATIVE_SCHEMA:
         return None, result(operation, "error", reason="native_schema_mismatch", request_id=request_id)
-    if payload.get("source") != expected_source:
-        return None, result(operation, "error", reason="native_source_mismatch", request_id=request_id)
     if payload.get("setting") != arguments[1]:
         return None, result(operation, "error", reason="native_setting_mismatch", request_id=request_id)
     if payload.get("status") not in EXIT_CODES:
         return None, result(operation, "error", reason="native_status_invalid", request_id=request_id)
     if completed.returncode != EXIT_CODES[payload["status"]]:
         return None, result(operation, "error", reason="native_exit_status_mismatch", request_id=request_id)
+    if payload["status"] == "unavailable" and payload.get("reason") == "unsupported_setting":
+        return None, result(operation, "unavailable", reason="native_helper_outdated", request_id=request_id)
+    if payload.get("source") != expected_source:
+        return None, result(operation, "error", reason="native_source_mismatch", request_id=request_id)
     return payload, None
 
 
@@ -131,7 +144,7 @@ def _native_get(operation, setting, request_id):
         return result(operation, payload["status"], data=payload, reason=payload.get("reason"),
                       request_id=request_id, complete=False)
     value = payload.get("value")
-    if not _number(value) or not 0.0 <= value <= 1.0:
+    if not _valid_native_value(setting, value):
         return result(operation, "error", reason="native_value_invalid", request_id=request_id)
     return result(operation, "verified", data=payload, source=SETTING_SOURCES[setting],
                   request_id=request_id, complete=True)
@@ -150,13 +163,14 @@ def _get(params, request_id):
     gate = _runtime_gate(operation, setting, request_id)
     if gate:
         return gate
-    if setting in BOOLEAN_SETTINGS + READ_ONLY_SETTINGS:
+    if setting in BRIDGE_BOOLEAN_SETTINGS + READ_ONLY_SETTINGS:
         return _bridge_get(operation, setting, request_id)
     return _native_get(operation, setting, request_id)
 
 
 def _native_set(operation, setting, value, request_id):
-    payload, failure = _invoke(["set", setting, format(float(value), ".9f")], operation,
+    argument = json.dumps(value) if setting in NATIVE_BOOLEAN_SETTINGS else format(float(value), ".9f")
+    payload, failure = _invoke(["set", setting, argument], operation,
                                request_id, SETTING_SOURCES[setting])
     if failure:
         return failure
@@ -166,13 +180,25 @@ def _native_set(operation, setting, value, request_id):
     before = payload.get("before")
     requested = payload.get("requested")
     readback = payload.get("readback")
-    if not (_number(before) and _number(requested) and _number(readback)):
+    numeric = setting in FRACTION_SETTINGS
+    valid = _number if numeric else lambda entry: type(entry) is bool
+    if not all(valid(entry) for entry in (before, requested, readback)):
         return result(operation, "error", reason="native_readback_invalid", request_id=request_id)
-    if abs(requested - value) > 1e-6:
+    if abs(requested - value) > (1e-6 if numeric else 0):
         return result(operation, "error", reason="native_requested_mismatch", request_id=request_id)
-    if abs(readback - requested) > SETTING_TOLERANCES[setting] + 1e-9:
+    tolerance = SETTING_TOLERANCES[setting] + 1e-9 if numeric else 0
+    if abs(readback - requested) > tolerance:
         return result(operation, "partial", data=payload, reason="readback_mismatch",
                       request_id=request_id, complete=False)
+    if setting in NATIVE_BOOLEAN_SETTINGS and before != requested:
+        confirmed = _native_get("settings.get", setting, request_id)
+        if confirmed["status"] != "verified":
+            return result(operation, "partial", data=payload, reason="independent_readback_unavailable",
+                          request_id=request_id, complete=False)
+        actual = confirmed["data"]["value"]
+        if actual != requested:
+            return result(operation, "partial", data={**payload, "readback": actual, "verified": False},
+                          reason="readback_mismatch", request_id=request_id, complete=False)
     return result(operation, "verified", data=payload, source=SETTING_SOURCES[setting],
                   request_id=request_id, complete=True)
 
@@ -229,7 +255,7 @@ def _set(params, request_id):
     gate = _runtime_gate(operation, setting, request_id)
     if gate:
         return gate
-    if setting in BOOLEAN_SETTINGS:
+    if setting in BRIDGE_BOOLEAN_SETTINGS:
         return _bridge_set(operation, setting, value, request_id)
     return _native_set(operation, setting, value, request_id)
 

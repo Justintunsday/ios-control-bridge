@@ -79,7 +79,42 @@ class SettingsBoundaryTests(unittest.TestCase):
         self.assertEqual(output["reason"], "unsupported_setting")
         self.assertEqual(output["data"]["supported_settings"],
                          ["volume", "brightness", "low_power", "orientation_lock",
-                          "wifi", "airplane", "bluetooth"])
+                          "wifi", "airplane", "bluetooth", "voiceover"])
+
+    def test_voiceover_rejects_numeric_values(self):
+        for value in (1, 0, "true", None):
+            self.assertEqual(set_setting({"setting": "voiceover", "value": value})["reason"],
+                             "invalid_value")
+
+    def test_voiceover_get_and_set_use_native_boolean_results(self):
+        self.assertIs(self.query(self.payload("voiceover", value=False),
+                                 setting="voiceover")["data"]["value"], False)
+        self.assertEqual(self.query(self.payload("voiceover", value=0),
+                                    setting="voiceover")["reason"], "native_value_invalid")
+        with patch("ios_control_bridge.settings._invoke") as invoke:
+            invoke.return_value = (self.set_payload("voiceover", before=False,
+                                                   requested=True, readback=False), None)
+            rejected = set_setting({"setting": "voiceover", "value": True})
+            invoke.assert_called_once_with(["set", "voiceover", "true"], "settings.set", None,
+                                           "libAccessibility")
+            self.assertEqual(rejected["status"], "partial")
+            self.assertEqual(rejected["reason"], "readback_mismatch")
+            invoke.return_value[0]["readback"] = True
+            with patch("ios_control_bridge.settings._native_get",
+                       return_value={"status": "verified", "data": {"value": True}}) as readback:
+                applied = set_setting({"setting": "voiceover", "value": True})
+                readback.assert_called_once_with("settings.get", "voiceover", None)
+            self.assertIs(applied["data"]["readback"], True)
+            self.assertEqual(applied["status"], "verified")
+
+    def test_voiceover_rejects_mismatched_readback_from_fresh_process(self):
+        response = self.set_payload("voiceover", before=False, requested=True, readback=True)
+        with patch("ios_control_bridge.settings._invoke", return_value=(response, None)), \
+             patch("ios_control_bridge.settings._native_get",
+                   return_value={"status": "verified", "data": {"value": False}}):
+            output = set_setting({"setting": "voiceover", "value": True})
+        self.assertEqual(output["status"], "partial")
+        self.assertIs(output["data"]["readback"], False)
 
     def test_unknown_parameters_are_rejected_before_helper(self):
         with patch("ios_control_bridge.settings.subprocess.run",

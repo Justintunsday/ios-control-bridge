@@ -1,8 +1,11 @@
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 #import <AVFoundation/AVFoundation.h>
+#import <dlfcn.h>
+#import <grp.h>
 #import <math.h>
 #import <objc/message.h>
+#import <pwd.h>
 #import <stdio.h>
 #import <stdlib.h>
 #import <string.h>
@@ -16,6 +19,8 @@
  *   icb-settings set volume <0.0-1.0>
  *   icb-settings get brightness
  *   icb-settings set brightness <0.0-1.0>
+ *   icb-settings get voiceover
+ *   icb-settings set voiceover true|false
  *
  * The result is JSON on stdout. Exit status follows the project contract:
  * 0 = verified, 2 = partial, 3 = unavailable, 4 = error.
@@ -24,15 +29,17 @@
 static NSString *const SETTINGS_SCHEMA = @"ios-control-bridge.settings.v1";
 static NSString *const VOLUME_SOURCE = @"AVSystemController";
 static NSString *const BRIGHTNESS_SOURCE = @"BrightnessSystemClient";
+static NSString *const VOICEOVER_SOURCE = @"libAccessibility";
 static NSString *const VOLUME_SETTING = @"volume";
 static NSString *const BRIGHTNESS_SETTING = @"brightness";
+static NSString *const VOICEOVER_SETTING = @"voiceover";
 static NSString *const VOLUME_CATEGORY = @"Audio/Video";
 static NSString *const SETTING_UNIT = @"fraction";
 static const double VOLUME_TOLERANCE = 0.001;
 static const double BRIGHTNESS_TOLERANCE = 0.005;
 
 static NSArray *supported_settings(void) {
-    return @[VOLUME_SETTING, BRIGHTNESS_SETTING];
+    return @[VOLUME_SETTING, BRIGHTNESS_SETTING, VOICEOVER_SETTING];
 }
 
 static NSDictionary *base_response(NSString *status, NSString *setting, NSString *source,
@@ -276,6 +283,56 @@ static NSDictionary *set_brightness(double requested) {
     return base_response(verified ? @"verified" : @"partial", BRIGHTNESS_SETTING, BRIGHTNESS_SOURCE, details);
 }
 
+#pragma mark - VoiceOver
+
+static BOOL use_mobile_user(void) {
+    struct passwd *mobile = getpwnam("mobile");
+    if (!mobile) {
+        return NO;
+    }
+    uid_t uid = mobile->pw_uid;
+    gid_t gid = mobile->pw_gid;
+    if (geteuid() != 0) {
+        return geteuid() == uid;
+    }
+    return initgroups("mobile", gid) == 0 && setgid(gid) == 0 && setuid(uid) == 0;
+}
+
+static NSDictionary *voiceover(NSNumber *requested) {
+    if (!use_mobile_user()) {
+        return base_response(@"unavailable", VOICEOVER_SETTING, VOICEOVER_SOURCE,
+                             @{@"reason": @"mobile_user_unavailable"});
+    }
+    void *library = dlopen("/usr/lib/libAccessibility.dylib", RTLD_LAZY | RTLD_LOCAL);
+    Boolean (*read_enabled)(void) = library ? dlsym(library, "_AXSVoiceOverTouchEnabled") : NULL;
+    void (*write_enabled)(Boolean) = library && requested
+        ? dlsym(library, "_AXSVoiceOverTouchSetEnabled") : NULL;
+    if (!read_enabled || (requested && !write_enabled)) {
+        return base_response(@"unavailable", VOICEOVER_SETTING, VOICEOVER_SOURCE,
+                             @{@"reason": @"accessibility_api_unavailable"});
+    }
+    BOOL before = read_enabled() != 0;
+    if (!requested) {
+        return base_response(@"verified", VOICEOVER_SETTING, VOICEOVER_SOURCE,
+                             @{@"value": @(before)});
+    }
+    BOOL desired = requested.boolValue;
+    if (before != desired) {
+        write_enabled((Boolean)desired);
+        // Give the system time to apply the change or show its first-use confirmation.
+        [NSThread sleepForTimeInterval:2.0];
+    }
+    BOOL readback = read_enabled() != 0;
+    BOOL verified = readback == desired;
+    NSMutableDictionary *details = [@{@"before": @(before), @"requested": @(desired),
+        @"readback": @(readback), @"verified": @(verified)} mutableCopy];
+    if (!verified) {
+        details[@"reason"] = @"readback_mismatch";
+    }
+    return base_response(verified ? @"verified" : @"partial", VOICEOVER_SETTING,
+                         VOICEOVER_SOURCE, details);
+}
+
 #pragma mark - Entry point
 
 static BOOL parse_value(const char *text, double *value) {
@@ -295,8 +352,9 @@ static BOOL parse_value(const char *text, double *value) {
 }
 
 static int usage(void) {
-    fprintf(stderr, "usage: icb-settings get volume|brightness\n");
+    fprintf(stderr, "usage: icb-settings get volume|brightness|voiceover\n");
     fprintf(stderr, "       icb-settings set volume|brightness <0.0-1.0>\n");
+    fprintf(stderr, "       icb-settings set voiceover true|false\n");
     return 4;
 }
 
@@ -307,6 +365,21 @@ int main(int argc, char **argv) {
         }
         NSString *command = [NSString stringWithUTF8String:argv[1]];
         NSString *setting = [NSString stringWithUTF8String:argv[2]];
+        if ([setting isEqualToString:VOICEOVER_SETTING]) {
+            if ([command isEqualToString:@"get"] && argc == 3) {
+                return emit(voiceover(nil));
+            }
+            if ([command isEqualToString:@"set"] && argc == 4) {
+                if (strcmp(argv[3], "true") == 0) {
+                    return emit(voiceover(@YES));
+                }
+                if (strcmp(argv[3], "false") == 0) {
+                    return emit(voiceover(@NO));
+                }
+                return emit(error_response(setting, VOICEOVER_SOURCE, @"invalid_value"));
+            }
+            return usage();
+        }
         if (![setting isEqualToString:VOLUME_SETTING] && ![setting isEqualToString:BRIGHTNESS_SETTING]) {
             return emit(unavailable_setting(setting));
         }
