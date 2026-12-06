@@ -116,17 +116,26 @@ static bool execute_orientation_set(Command *command, char *detail, size_t detai
 
 static bool execute_flashlight(Command *command, bool write, char *detail, size_t size, int *readback) {
     Class cls = objc_getClass("SBUIFlashlightController");
-    if (!ICBABI((id)cls, "deviceSupportsFlashlight", "B16@0:8") ||
+    if (!cls) {
+        dlopen("/System/Library/PrivateFrameworks/SpringBoardUI.framework/SpringBoardUI", RTLD_LAZY | RTLD_LOCAL);
+        cls = objc_getClass("SBUIFlashlightController");
+    }
+    if (ICBABI((id)cls, "deviceSupportsFlashlight", "B16@0:8") &&
         !((BoolGetter)objc_msgSend)((id)cls, sel_registerName("deviceSupportsFlashlight"))) {
         snprintf(detail, size, "flashlight_unavailable");
         return false;
     }
     id controller = shared_instance_named("SBUIFlashlightController", "sharedInstance");
+    if (!controller) {
+        snprintf(detail, size, "flashlight_controller_unavailable");
+        return false;
+    }
     bool unsigned_level = ICBABI(controller, "level", "Q16@0:8");
     bool integer = ICBABI(controller, "level", "q16@0:8");
     bool real = ICBABI(controller, "level", "d16@0:8");
     if (!unsigned_level && !integer && !real) {
-        snprintf(detail, size, "flashlight_level_abi_mismatch");
+        Method method = class_getInstanceMethod(object_getClass(controller), sel_registerName("level"));
+        snprintf(detail, size, "flashlight_level_abi_mismatch:%s", method ? method_getTypeEncoding(method) : "missing");
         return false;
     }
     SEL level = sel_registerName("level");
@@ -146,9 +155,9 @@ static bool execute_flashlight(Command *command, bool write, char *detail, size_
     if (write && command->value != *readback) {
         const char *power = command->value ? "warmUp" : "coolDown";
         const char *setter_encoding = unsigned_level ? "v24@0:8Q16" : (integer ? "v24@0:8q16" : "v24@0:8d16");
-        if (!ICBABI(controller, "setLevel:", setter_encoding) ||
-            !ICBABI(controller, power, "v16@0:8")) {
-            snprintf(detail, size, "flashlight_set_abi_mismatch");
+        if (!ICBABI(controller, "setLevel:", setter_encoding)) {
+            Method method = class_getInstanceMethod(object_getClass(controller), sel_registerName("setLevel:"));
+            snprintf(detail, size, "flashlight_set_abi_mismatch:%s", method ? method_getTypeEncoding(method) : "missing");
             return false;
         }
         if (icb_now_ms() >= command->deadline_ms || !icb_connected(command->socket_fd)) {
@@ -156,7 +165,8 @@ static bool execute_flashlight(Command *command, bool write, char *detail, size_
             return false;
         }
         SEL setter = sel_registerName("setLevel:");
-        if (command->value) {
+        bool power_available = ICBABI(controller, power, "v16@0:8");
+        if (command->value && power_available) {
             ((VoidCall)objc_msgSend)(controller, sel_registerName(power));
         }
         if (unsigned_level) {
@@ -166,7 +176,7 @@ static bool execute_flashlight(Command *command, bool write, char *detail, size_
         } else {
             ((void (*)(id, SEL, double))objc_msgSend)(controller, setter, (double)command->value);
         }
-        if (!command->value) {
+        if (!command->value && power_available) {
             ((VoidCall)objc_msgSend)(controller, sel_registerName(power));
         }
     }
