@@ -15,17 +15,18 @@ NATIVE_SCHEMA = "ios-control-bridge.settings.v1"
 FRACTION_SETTINGS = ("volume", "brightness")
 NATIVE_BOOLEAN_SETTINGS = ("voiceover",)
 NATIVE_SETTINGS = FRACTION_SETTINGS + NATIVE_BOOLEAN_SETTINGS
-BRIDGE_BOOLEAN_SETTINGS = ("low_power", "orientation_lock")
+BRIDGE_BOOLEAN_SETTINGS = ("low_power", "orientation_lock", "flashlight")
 BOOLEAN_SETTINGS = BRIDGE_BOOLEAN_SETTINGS + NATIVE_BOOLEAN_SETTINGS
 READ_ONLY_SETTINGS = ("wifi", "airplane", "bluetooth")
 WRITABLE_SETTINGS = NATIVE_SETTINGS + BRIDGE_BOOLEAN_SETTINGS
-SUPPORTED_SETTINGS = FRACTION_SETTINGS + BRIDGE_BOOLEAN_SETTINGS + READ_ONLY_SETTINGS + NATIVE_BOOLEAN_SETTINGS
+SUPPORTED_SETTINGS = WRITABLE_SETTINGS + READ_ONLY_SETTINGS
 SETTING_SOURCES = {
     "volume": "AVSystemController",
     "brightness": "BrightnessSystemClient",
     "voiceover": "libAccessibility",
     "low_power": "ellekit.springboard",
     "orientation_lock": "ellekit.springboard",
+    "flashlight": "SBUIFlashlightController",
     "wifi": "ellekit.springboard",
     "airplane": "ellekit.springboard",
     "bluetooth": "ellekit.springboard",

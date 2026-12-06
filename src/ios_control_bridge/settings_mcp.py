@@ -11,7 +11,8 @@ PROTOCOLS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 TOOLS = {
     "get_setting": {
         "name": "get_setting",
-        "description": "Read an iPhone setting directly. Use voiceover for VoiceOver (旁白).",
+        "description": "Read an iPhone setting directly. Use flashlight for the torch (手电筒/手電筒) "
+                       "and voiceover for VoiceOver (旁白).",
         "inputSchema": {
             "type": "object",
             "properties": {"setting": {"type": "string", "enum": list(SUPPORTED_SETTINGS)}},
@@ -22,14 +23,15 @@ TOOLS = {
     },
     "set_setting": {
         "name": "set_setting",
-        "description": "Change and verify an iPhone setting directly. Use voiceover for VoiceOver (旁白). "
-                       "Report success only if the state is verified.",
+        "description": "Change and verify an iPhone setting directly. For 打开/关闭手电筒 or turn on/off the "
+                       "torch, set flashlight to true/false. Use voiceover for VoiceOver (旁白). "
+                       "Use this tool before UI automation for supported settings. Report success only for verified.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "setting": {"type": "string", "enum": list(WRITABLE_SETTINGS)},
                 "value": {
-                    "description": "Boolean for voiceover, low_power and orientation_lock. "
+                    "description": "Boolean for flashlight, voiceover, low_power and orientation_lock. "
                                    "Number from 0 to 1 for volume and brightness.",
                     "anyOf": [{"type": "boolean"}, {"type": "number", "minimum": 0, "maximum": 1}],
                 },
@@ -49,7 +51,7 @@ def _dispatch(method, params):
         version = params.get("protocolVersion")
         return {"protocolVersion": version if version in PROTOCOLS else PROTOCOLS[0],
                 "capabilities": {"tools": {}}, "serverInfo": {"name": "ioscontrol", "version": __version__},
-                "instructions": "Use these tools for supported settings such as VoiceOver before using UI "
+                "instructions": "Use these tools for supported settings such as flashlight and VoiceOver before using UI "
                                 "automation. A partial or unavailable result does not confirm a change."}
     if method == "ping":
         return {}

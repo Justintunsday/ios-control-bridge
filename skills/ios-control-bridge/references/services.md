@@ -9,6 +9,7 @@
 | 观察活动变化 | `activities.watch` / `activity_id`, `duration_ms`, `interval_ms`, `timeout_ms` | 有界轮询，样本保留正文、生命周期与存在性；0.12.0 正文变化离线回归通过，真机变化验收待测试 App 前台 |
 | 读取 / 调整音量或亮度 | `settings.get` / `settings.set`，参数 `{"setting":"volume"}` 或 `{"setting":"brightness"}`；写入另带 `"value"`（0.0-1.0） | 当前音量与亮度已实现；写后读回，测试后恢复原值 |
 | 低电量模式 / 方向锁定 | `settings.get` / `settings.set`，参数 `{"setting":"low_power"}` 或 `{"setting":"orientation_lock"}`；写入 `"value"` 为 true/false | 需要可选 ElleKit SpringBoard bridge；写后读回，测试后恢复原值 |
+| 手电筒 | `settings.get` / `settings.set`，参数 `{"setting":"flashlight"}`，写入 `"value"` 为 true/false | 优先用 `ioscontrol` 的直连工具。需要 ElleKit SpringBoard bridge，并以读回状态确认结果 |
 | Wi-Fi / 飞行模式 / 蓝牙状态 | `settings.get`，参数 `{"setting":"wifi"}` / `airplane` / `bluetooth` | 只读；写入返回 `unavailable/read_only_setting` |
 | 文件 | `files.list` / `files.search` / `files.read`，显式绝对路径 | 结果有界；权限失败与空结果区分；只读指定文件 |
 | 设置闹钟 | `alarms.create` / 明确 hour、minute、title | 系统闹钟返回真实 ID；写后读回，测试闹钟须清理 |

@@ -25,6 +25,7 @@ class SettingsMCPTests(unittest.TestCase):
         self.assertEqual(initialized["result"]["protocolVersion"], "2024-11-05")
         get, set_ = listed["result"]["tools"]
         self.assertIn("voiceover", set_["inputSchema"]["properties"]["setting"]["enum"])
+        self.assertIn("flashlight", set_["inputSchema"]["properties"]["setting"]["enum"])
         self.assertIn("wifi", get["inputSchema"]["properties"]["setting"]["enum"])
         self.assertNotIn("wifi", set_["inputSchema"]["properties"]["setting"]["enum"])
 

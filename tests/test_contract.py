@@ -23,8 +23,8 @@ class CLIContractTests(unittest.TestCase):
         for name in ("device.info", "activities.get", "settings.get", "settings.set"):
             self.assertTrue(rows[name]["implemented"])
         self.assertEqual(rows["settings.get"]["supported_settings"],
-                         ["volume", "brightness", "low_power", "orientation_lock",
-                          "wifi", "airplane", "bluetooth", "voiceover"])
+                         ["volume", "brightness", "voiceover", "low_power", "orientation_lock",
+                          "flashlight", "wifi", "airplane", "bluetooth"])
         for name in ("alarms.list", "calendar.list", "calendar.create",
                      "reminders.lists", "reminders.create", "reminders.complete"):
             self.assertTrue(rows[name]["implemented"])

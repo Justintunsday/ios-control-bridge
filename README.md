@@ -24,7 +24,7 @@ and OS build. See the [device reports](docs/verification.md) and
 | Device information | `device.info` | Model, OS build, execution identity and bootstrap evidence. |
 | Siri language | `siri.language.get`, `siri.language.set` | Effective recognition language and independently verified Mandarin/English primary-language selection. Requires the optional native helper. |
 | Live Activities | `activities.get`, `activities.watch` | Read a selected activity's cross-app content and state; monitor changes with bounded polling. |
-| Settings | `settings.get`, `settings.set` | Read and change media volume, brightness, low power mode, orientation lock and VoiceOver, with readback. Wi-Fi, airplane mode and Bluetooth are read-only. |
+| Settings | `settings.get`, `settings.set` | Read and change media volume, brightness, low power mode, orientation lock, VoiceOver and the flashlight, with readback. Wi-Fi, airplane mode and Bluetooth are read-only. |
 | Alarms | `alarms.*` | List, create, update time/label, enable/disable and delete system Clock alarms through private MobileTimer APIs. |
 | Calendars | `calendar.*` | List/create/delete calendars and query/create/delete events through EventKit, with explicit IDs, date ranges and pagination. |
 | Reminders | `reminders.*` | List reminder lists; query, create, rename, complete and delete reminders through private ReminderKit APIs. |
@@ -168,6 +168,9 @@ and `ioscontrol.set_setting`. For VoiceOver,
 use `{"setting":"voiceover","value":true}` to enable it. A change is confirmed
 only when the requested state matches the readback. Follow any confirmation
 shown by iOS when enabling VoiceOver for the first time.
+
+For the flashlight, use `{"setting":"flashlight","value":true}` to turn it on or
+`false` to turn it off. The ElleKit SpringBoard bridge must be loaded.
 
 Use the returned stable IDs for alarm, calendar and reminder mutations. Parameters
 and service-specific behavior are described in the

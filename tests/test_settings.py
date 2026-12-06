@@ -78,8 +78,8 @@ class SettingsBoundaryTests(unittest.TestCase):
         self.assertEqual(output["status"], "unavailable")
         self.assertEqual(output["reason"], "unsupported_setting")
         self.assertEqual(output["data"]["supported_settings"],
-                         ["volume", "brightness", "low_power", "orientation_lock",
-                          "wifi", "airplane", "bluetooth", "voiceover"])
+                         ["volume", "brightness", "voiceover", "low_power", "orientation_lock",
+                          "flashlight", "wifi", "airplane", "bluetooth"])
 
     def test_voiceover_rejects_numeric_values(self):
         for value in (1, 0, "true", None):
@@ -226,6 +226,17 @@ class BooleanSettingsTests(unittest.TestCase):
             output = get_setting({"setting": "low_power"})
         self.assertEqual(output["status"], "unavailable")
         self.assertEqual(output["reason"], "ellekit_bridge_unavailable")
+
+    def test_flashlight_set_requires_a_separate_system_readback(self):
+        off = {"status": "ok", "value": 0}
+        on = {"status": "ok", "value": 1}
+        with patch("ios_control_bridge.settings.ellekit_bridge.available", return_value=True), \
+             patch("ios_control_bridge.settings.ellekit_bridge.request", side_effect=[off, off, on]) as send:
+            output = set_setting({"setting": "flashlight", "value": True})
+        self.assertEqual([call.args for call in send.call_args_list],
+                         [("get_flashlight",), ("set_flashlight", 1), ("get_flashlight",)])
+        self.assertEqual(output["status"], "verified")
+        self.assertIs(output["data"]["readback"], True)
 
     def test_read_only_settings_are_readable(self):
         responses = [

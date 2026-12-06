@@ -1,0 +1,48 @@
+name: Test direct iPhone settings
+
+on:
+  push:
+    paths:
+      - '.github/workflows/test-settings.yml'
+      - 'bin/iosctl-settings-mcp'
+      - 'native/common/**'
+      - 'native/ellekit/**'
+      - 'native/settings/**'
+      - 'src/**'
+      - 'tests/**'
+  pull_request:
+    paths:
+      - '.github/workflows/test-settings.yml'
+      - 'bin/iosctl-settings-mcp'
+      - 'native/common/**'
+      - 'native/ellekit/**'
+      - 'native/settings/**'
+      - 'src/**'
+      - 'tests/**'
+
+permissions:
+  contents: read
+
+jobs:
+  python:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.9'
+      - run: python -B -m unittest discover -s tests
+  native:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the iPhone settings adapters
+        run: |
+          set -eu
+          SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+          xcrun --sdk iphoneos clang -target arm64e-apple-ios16.1 -isysroot "$SDK" \
+            -dynamiclib -fno-objc-arc -O1 -Wall -Wextra -Werror \
+            native/ellekit/SpringBridge.m -framework Foundation -o "$RUNNER_TEMP/icbridge.dylib"
+          xcrun --sdk iphoneos clang -target arm64-apple-ios16.1 -isysroot "$SDK" \
+            -fobjc-arc -O2 -Wall -Wextra -Werror native/settings/settings.m \
+            -framework Foundation -framework UIKit -framework AVFoundation -o "$RUNNER_TEMP/icb-settings"

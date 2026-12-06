@@ -9,6 +9,8 @@
 #include <unistd.h>
 #include <stdlib.h>
 #include <stdbool.h>
+#include <math.h>
+#include <stdint.h>
 #include "../common/RuntimeABI.h"
 #include "SocketServer.h"
 
@@ -16,8 +18,8 @@
  * ElleKit SpringBoard bridge for settings that require SpringBoard context.
  *
  * The constructor uses only C/Objective-C runtime C APIs and starts a detached
- * thread. The thread waits for SpringBoard to finish starting, then polls a
- * small line-based command file and dispatches each fixed command to the main
+ * thread. The thread waits for SpringBoard to finish starting, then serves the
+ * local socket and dispatches each fixed command to the main
  * queue, where SpringBoard UI-state APIs are expected to run.
  *
  * Only the fixed actions below are accepted; there is no generic selector
@@ -112,6 +114,66 @@ static bool execute_orientation_set(Command *command, char *detail, size_t detai
     return true;
 }
 
+static bool execute_flashlight(Command *command, bool write, char *detail, size_t size, int *readback) {
+    Class cls = objc_getClass("SBUIFlashlightController");
+    if (!ICBABI((id)cls, "deviceSupportsFlashlight", "B16@0:8") ||
+        !((BoolGetter)objc_msgSend)((id)cls, sel_registerName("deviceSupportsFlashlight"))) {
+        snprintf(detail, size, "flashlight_unavailable");
+        return false;
+    }
+    id controller = shared_instance_named("SBUIFlashlightController", "sharedInstance");
+    bool unsigned_level = ICBABI(controller, "level", "Q16@0:8");
+    bool integer = ICBABI(controller, "level", "q16@0:8");
+    bool real = ICBABI(controller, "level", "d16@0:8");
+    if (!unsigned_level && !integer && !real) {
+        snprintf(detail, size, "flashlight_level_abi_mismatch");
+        return false;
+    }
+    SEL level = sel_registerName("level");
+    double before;
+    if (unsigned_level) {
+        before = (double)((uint64_t (*)(id, SEL))objc_msgSend)(controller, level);
+    } else if (integer) {
+        before = (double)((LongGetter)objc_msgSend)(controller, level);
+    } else {
+        before = ((double (*)(id, SEL))objc_msgSend)(controller, level);
+    }
+    if (!isfinite(before) || before < 0) {
+        snprintf(detail, size, "flashlight_level_unavailable");
+        return false;
+    }
+    *readback = before > 0;
+    if (write && command->value != *readback) {
+        const char *power = command->value ? "warmUp" : "coolDown";
+        const char *setter_encoding = unsigned_level ? "v24@0:8Q16" : (integer ? "v24@0:8q16" : "v24@0:8d16");
+        if (!ICBABI(controller, "setLevel:", setter_encoding) ||
+            !ICBABI(controller, power, "v16@0:8")) {
+            snprintf(detail, size, "flashlight_set_abi_mismatch");
+            return false;
+        }
+        if (icb_now_ms() >= command->deadline_ms || !icb_connected(command->socket_fd)) {
+            snprintf(detail, size, "request_expired_or_disconnected");
+            return false;
+        }
+        SEL setter = sel_registerName("setLevel:");
+        if (command->value) {
+            ((VoidCall)objc_msgSend)(controller, sel_registerName(power));
+        }
+        if (unsigned_level) {
+            ((void (*)(id, SEL, uint64_t))objc_msgSend)(controller, setter, (uint64_t)command->value);
+        } else if (integer) {
+            ((void (*)(id, SEL, long long))objc_msgSend)(controller, setter, command->value);
+        } else {
+            ((void (*)(id, SEL, double))objc_msgSend)(controller, setter, (double)command->value);
+        }
+        if (!command->value) {
+            ((VoidCall)objc_msgSend)(controller, sel_registerName(power));
+        }
+    }
+    snprintf(detail, size, "previous_level=%.2f", before);
+    return true;
+}
+
 static bool execute_wifi_get(char *detail, size_t detail_size, int *value) {
     id manager = shared_instance_named("HSWiFiManager", "sharedWiFiManager");
     if (!ICBABI(manager, "isWiFiEnabled", "B16@0:8")
@@ -194,6 +256,10 @@ static void execute(Command *command) {
         ok = execute_orientation_get(detail, sizeof(detail), &readback);
     } else if (strcmp(command->action, "set_orientation_lock") == 0) {
         ok = execute_orientation_set(command, detail, sizeof(detail), &readback);
+    } else if (strcmp(command->action, "get_flashlight") == 0) {
+        ok = execute_flashlight(command, false, detail, sizeof(detail), &readback);
+    } else if (strcmp(command->action, "set_flashlight") == 0) {
+        ok = execute_flashlight(command, true, detail, sizeof(detail), &readback);
     } else if (strcmp(command->action, "get_wifi") == 0) {
         ok = execute_wifi_get(detail, sizeof(detail), &readback);
     } else if (strcmp(command->action, "get_airplane") == 0) {

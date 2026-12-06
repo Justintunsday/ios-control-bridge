@@ -91,6 +91,7 @@ static void icb_reply(int fd, const char *generation, const char *identifier,
 }
 static bool icb_allowed(const char *action) {
     const char *actions[] = {"get_low_power", "set_low_power", "get_orientation_lock",
+                             "get_flashlight", "set_flashlight",
         "set_orientation_lock", "get_wifi", "get_airplane", "get_bluetooth"};
     for (size_t i = 0; i < sizeof(actions)/sizeof(actions[0]); i++)
         if (!strcmp(action, actions[i])) return true;
