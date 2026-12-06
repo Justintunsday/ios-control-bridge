@@ -162,8 +162,9 @@ installation path if it differs.
 }
 ```
 
-After reloading OpenCode, use `ioscontrol_get_setting` to query supported
-settings and `ioscontrol_set_setting` for writable settings. For VoiceOver,
+After reloading OpenCode, use `get_setting` and `set_setting` from the
+`ioscontrol` tool catalog. Code Mode shows these as `ioscontrol.get_setting`
+and `ioscontrol.set_setting`. For VoiceOver,
 use `{"setting":"voiceover","value":true}` to enable it. A change is confirmed
 only when the requested state matches the readback. Follow any confirmation
 shown by iOS when enabling VoiceOver for the first time.
