@@ -1,5 +1,6 @@
 from pathlib import Path
 import plistlib
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -41,6 +42,26 @@ class PackagingAndVerificationTests(unittest.TestCase):
         (base / "tweaks" / "icbridge.plist").write_bytes((ROOT / "native/ellekit/icbridge.plist").read_bytes())
         (base / "siri" / "RequestObserver.dylib").write_bytes(dylib)
         (base / "siri" / "NativeBridge.dylib").write_bytes(dylib)
+
+    def test_packaged_python_entry_point_is_independent_of_native_launcher(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for scheme, prefix in (("roothide", ""), ("rootless", "var/jb/")):
+                deb = package_deb.build_deb_package(scheme, root, None)
+                verify_deb.verify_deb(deb)
+                fields, _, files, _ = verify_deb.parse_deb(deb)
+                self.assertEqual(fields["Version"], package_deb.VERSION)
+                base = prefix + "usr/lib/ios-control-bridge/"
+                for name, (data, _) in files.items():
+                    if name.startswith(base):
+                        path = root / name
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                        path.write_bytes(data)
+                result = subprocess.run([sys.executable, "-B", root / base / "bin/iosctl",
+                                         "opencode", "setup", "--help"], cwd=root,
+                                        capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("--bridge-root", result.stdout)
 
     def test_roothide_and_rootless_debs_pass_full_macho_verification(self):
         with tempfile.TemporaryDirectory() as tmp:

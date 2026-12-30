@@ -165,6 +165,12 @@ def verify_deb(path: Path, *, require_macho: bool = False) -> dict:
             }
 
     prefix = "" if arch == "iphoneos-arm64e" else "var/jb/"
+    bridge = prefix + "usr/lib/ios-control-bridge/"
+    for rel in ("bin/iosctl", "src/ios_control_bridge/opencode.py",
+                "skills/ios-control-bridge/SKILL.md", "skills/ios-computer-use/SKILL.md"):
+        assert bridge + rel in data_files and data_files[bridge + rel][0], f"Missing bridge file: {rel}"
+    assert data_files[bridge + "bin/iosctl"][1] == 0o755, "Invalid private iosctl mode"
+    assert data_links.get(prefix + "usr/bin/iosctl") == "../local/bin/iosctl", "Invalid public iosctl link"
     if require_macho:
         for rel in EXPECTED_NATIVE_PATHS:
             full = prefix + rel

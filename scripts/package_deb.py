@@ -175,6 +175,13 @@ def collect_package_payload(scheme: str, binaries_dir: Path | None) -> tuple[dic
         rel = py_file.relative_to(ROOT / "src").as_posix()
         put(f"usr/lib/ios-control-bridge/src/{rel}", py_file.read_bytes(), 0o644)
 
+    # The OpenCode launcher and its generated MCP command run this Python
+    # entry point with -B. Keep the public native iosctl launcher separate.
+    put("usr/lib/ios-control-bridge/bin/iosctl", (ROOT / "bin/iosctl").read_bytes(), 0o755)
+    for guide in ("ios-control-bridge", "ios-computer-use"):
+        rel = f"skills/{guide}/SKILL.md"
+        put(f"usr/lib/ios-control-bridge/{rel}", (ROOT / rel).read_bytes(), 0o644)
+
     # 2. Schemas & verification script
     for schema_file in sorted((ROOT / "schemas").glob("*.json")):
         put(f"usr/lib/ios-control-bridge/schemas/{schema_file.name}", schema_file.read_bytes(), 0o644)
