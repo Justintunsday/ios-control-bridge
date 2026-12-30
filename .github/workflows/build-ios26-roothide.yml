@@ -5,6 +5,16 @@ on:
     branches: [main, 'port/**', 'codex/**']
   pull_request:
   workflow_dispatch:
+    inputs:
+      scheme:
+        description: 'Build scheme (both, roothide, or rootless)'
+        required: false
+        default: both
+        type: choice
+        options:
+          - both
+          - roothide
+          - rootless
 
 permissions:
   contents: read
@@ -42,6 +52,7 @@ jobs:
     timeout-minutes: 25
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
+      BUILD_SCHEME: ${{ inputs.scheme || 'both' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -54,7 +65,7 @@ jobs:
       - name: Compile all native helpers, tweaks, launcher & package RootHide + Rootless .debs
         run: |
           python3 scripts/build_native_ios26.py \
-            --scheme both \
+            --scheme "$BUILD_SCHEME" \
             --output-dir build/ios26-out \
             --package
 
@@ -63,6 +74,7 @@ jobs:
           {
             echo "## iOS 26 Native Build Summary (BUILD_PASSED / UNVERIFIED ON DEVICE)"
             echo ""
+            echo "- **Scheme**: \`$BUILD_SCHEME\`"
             echo "- **SDK**: $(xcrun --sdk iphoneos --show-sdk-version)"
             echo "- **Xcode**: $(xcodebuild -version | tr '\n' ' ')"
             echo "- **Device Verification Status**: \`UNVERIFIED_ON_DEVICE\` (requires real vPhone / iOS 26.6.2 execution)"
@@ -73,17 +85,32 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload Build Artifacts (BUILD_PASSED / UNVERIFIED ON DEVICE)
+      - name: Upload RootHide Artifact (iphoneos-arm64e, BUILD_PASSED / UNVERIFIED ON DEVICE)
+        if: ${{ (inputs.scheme || 'both') == 'both' || inputs.scheme == 'roothide' }}
         uses: actions/upload-artifact@v4
         with:
-          name: ios-control-bridge-ios26-roothide-BUILD_PASSED-UNVERIFIED_ON_DEVICE
+          name: ios-control-bridge-roothide-iphoneos-arm64e-BUILD_PASSED-UNVERIFIED_ON_DEVICE
           path: |
-            build/ios26-out/debs/*.deb
+            build/ios26-out/debs/*_iphoneos-arm64e.deb
             build/ios26-out/BUILD_SUMMARY_UNVERIFIED_ON_DEVICE.json
             build/ios26-out/roothide/build-manifest.json
-            build/ios26-out/rootless/build-manifest.json
             build/ios26-out/roothide/helpers/
             build/ios26-out/roothide/tweaks/
             build/ios26-out/roothide/siri/
             build/ios26-out/roothide/launcher/
+          if-no-files-found: error
+
+      - name: Upload Rootless Artifact (iphoneos-arm64, BUILD_PASSED / UNVERIFIED ON DEVICE)
+        if: ${{ (inputs.scheme || 'both') == 'both' || inputs.scheme == 'rootless' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-control-bridge-rootless-iphoneos-arm64-BUILD_PASSED-UNVERIFIED_ON_DEVICE
+          path: |
+            build/ios26-out/debs/*_iphoneos-arm64.deb
+            build/ios26-out/BUILD_SUMMARY_UNVERIFIED_ON_DEVICE.json
+            build/ios26-out/rootless/build-manifest.json
+            build/ios26-out/rootless/helpers/
+            build/ios26-out/rootless/tweaks/
+            build/ios26-out/rootless/siri/
+            build/ios26-out/rootless/launcher/
           if-no-files-found: error

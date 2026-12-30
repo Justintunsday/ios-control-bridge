@@ -84,6 +84,16 @@ python3 "$(jbroot /)/usr/lib/ios-control-bridge/scripts/vphone_verify_ios26.py" 
   --output /var/mobile/Library/ios-control-bridge/vphone-ios26-evidence.json
 ```
 
+### Rootless (`iphoneos-arm64`, `/var/jb`) Build & Verification
+CI also uploads a standalone Rootless artifact (`ios-control-bridge-rootless-iphoneos-arm64-BUILD_PASSED-UNVERIFIED_ON_DEVICE`) containing `ios-control-bridge_0.13.0_iphoneos-arm64.deb` and all 13 native binaries/tweaks built with `-DICB_STATIC_PREFIX="/var/jb"` (compatible with Dopamine Rootless iOS 16.1.1 `20B101` and Rootless iOS 26 environments):
+
+```sh
+dpkg --print-architecture && dpkg -i /tmp/ios-control-bridge_0.13.0_iphoneos-arm64.deb && \
+python3 /var/jb/usr/lib/ios-control-bridge/scripts/vphone_verify_ios26.py \
+  --expected-arch iphoneos-arm64 \
+  --output /var/jb/var/run/ios-control-bridge/rootless-verify-evidence.json
+```
+
 ### Controlled Per-Service Diagnostic Probing (Only After Inspecting `probe-ios26` ABI Diff)
 After confirming in `vphone-ios26-evidence.json` that a service's `expected_encoding == actual_encoding` (`status: "matched"`), run a readback probe using the explicit dual-key opt-in:
 
