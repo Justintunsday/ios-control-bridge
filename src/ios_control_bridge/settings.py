@@ -7,8 +7,11 @@ import subprocess
 import time
 
 from . import ellekit_bridge
+from .bootstrap import resolve_helper
 from .device import ios_version
 from .result import EXIT_CODES, result
+from .runtime_policy import (VERIFIED_BUILD, annotate_diagnostic_result,
+                             check_private_api_build, subprocess_env_for_helper)
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 NATIVE_SCHEMA = "ios-control-bridge.settings.v1"
@@ -29,13 +32,11 @@ SETTING_TOLERANCES = {
     "volume": 0.001,
     "brightness": 0.005,
 }
-VERIFIED_BUILD = ("16.1.1", "20B101")
 HELPER_TIMEOUT_SECONDS = 10
 
 
 def helper_path():
-    configured = os.environ.get("ICB_SETTINGS_HELPER")
-    return Path(configured).expanduser() if configured else PROJECT_ROOT / "build/native/icb-settings"
+    return resolve_helper("ICB_SETTINGS_HELPER", "icb-settings", PROJECT_ROOT)
 
 
 def available_settings():
@@ -57,25 +58,26 @@ def _unsupported_setting(operation, setting, request_id):
 
 def _runtime_gate(operation, setting, request_id):
     version = ios_version()
-    if version is None:
-        return result(operation, "unavailable", reason="not_ios", request_id=request_id)
-    if (version.get("ProductVersion"), version.get("ProductBuildVersion")) != VERIFIED_BUILD:
-        return result(operation, "unavailable", reason="unverified_os_build", request_id=request_id)
+    gate, diagnostic = check_private_api_build(operation, version, request_id, service="settings")
+    if gate:
+        return gate, version, False
     if setting in NATIVE_SETTINGS and not helper_path().is_file():
-        return result(operation, "unavailable", reason="native_helper_missing", request_id=request_id)
+        return result(operation, "unavailable", reason="native_helper_missing", request_id=request_id), version, False
     if setting in BOOLEAN_SETTINGS + READ_ONLY_SETTINGS and not ellekit_bridge.available():
-        return result(operation, "unavailable", reason="ellekit_bridge_unavailable", request_id=request_id)
-    return None
+        return result(operation, "unavailable", reason="ellekit_bridge_unavailable", request_id=request_id), version, False
+    return None, version, diagnostic
 
 
 def _number(value):
     return type(value) in (int, float) and math.isfinite(value)
 
 
-def _invoke(arguments, operation, request_id, expected_source):
+def _invoke(arguments, operation, request_id, expected_source, *, version=None, diagnostic=False):
+    kwargs = {"capture_output": True, "text": True, "timeout": HELPER_TIMEOUT_SECONDS, "check": False}
+    if diagnostic:
+        kwargs["env"] = subprocess_env_for_helper(version, "settings")
     try:
-        completed = subprocess.run([str(helper_path())] + arguments, capture_output=True,
-                                   text=True, timeout=HELPER_TIMEOUT_SECONDS, check=False)
+        completed = subprocess.run([str(helper_path())] + arguments, **kwargs)
     except subprocess.TimeoutExpired:
         return None, result(operation, "unavailable", reason="native_process_timeout", request_id=request_id)
     except OSError:
@@ -123,8 +125,9 @@ def _bridge_get(operation, setting, request_id):
                   source=SETTING_SOURCES[setting])
 
 
-def _native_get(operation, setting, request_id):
-    payload, failure = _invoke(["get", setting], operation, request_id, SETTING_SOURCES[setting])
+def _native_get(operation, setting, request_id, *, version=None, diagnostic=False):
+    payload, failure = _invoke(["get", setting], operation, request_id, SETTING_SOURCES[setting],
+                               version=version, diagnostic=diagnostic)
     if failure:
         return failure
     if payload.get("status") != "verified":
@@ -147,17 +150,20 @@ def _get(params, request_id):
         return result(operation, "error", reason="invalid_setting", request_id=request_id)
     if setting not in SUPPORTED_SETTINGS:
         return _unsupported_setting(operation, setting, request_id)
-    gate = _runtime_gate(operation, setting, request_id)
+    gate, version, diagnostic = _runtime_gate(operation, setting, request_id)
     if gate:
         return gate
     if setting in BOOLEAN_SETTINGS + READ_ONLY_SETTINGS:
-        return _bridge_get(operation, setting, request_id)
-    return _native_get(operation, setting, request_id)
+        output = _bridge_get(operation, setting, request_id)
+    else:
+        output = _native_get(operation, setting, request_id, version=version, diagnostic=diagnostic)
+    return annotate_diagnostic_result(output, version, service="settings") if diagnostic else output
 
 
-def _native_set(operation, setting, value, request_id):
+def _native_set(operation, setting, value, request_id, *, version=None, diagnostic=False):
     payload, failure = _invoke(["set", setting, format(float(value), ".9f")], operation,
-                               request_id, SETTING_SOURCES[setting])
+                               request_id, SETTING_SOURCES[setting],
+                               version=version, diagnostic=diagnostic)
     if failure:
         return failure
     if payload.get("status") != "verified":
@@ -226,12 +232,14 @@ def _set(params, request_id):
             return result(operation, "error", reason="invalid_value", request_id=request_id)
     elif not _number(value) or not 0.0 <= value <= 1.0:
         return result(operation, "error", reason="invalid_value", request_id=request_id)
-    gate = _runtime_gate(operation, setting, request_id)
+    gate, version, diagnostic = _runtime_gate(operation, setting, request_id)
     if gate:
         return gate
     if setting in BOOLEAN_SETTINGS:
-        return _bridge_set(operation, setting, value, request_id)
-    return _native_set(operation, setting, value, request_id)
+        output = _bridge_set(operation, setting, value, request_id)
+    else:
+        output = _native_set(operation, setting, value, request_id, version=version, diagnostic=diagnostic)
+    return annotate_diagnostic_result(output, version, service="settings") if diagnostic else output
 
 
 def get_setting(params, request_id=None):

@@ -20,13 +20,17 @@ import urllib.parse
 import urllib.request
 import zipfile
 
+from .bootstrap import resolve_helper
 from .device import ios_version
 from .result import EXIT_CODES, result
+from .runtime_policy import (VERIFIED_BUILD, annotate_diagnostic_result,
+                             check_private_api_build, diagnostic_mode_active,
+                             is_verified_build, subprocess_env_for_helper,
+                             unverified_build_reason)
 
 ROOT = Path(__file__).resolve().parents[2]
 SCHEMA = "ios-control-bridge.apps.v1"
 SOURCE = "LaunchServices+StoreServices"
-VERIFIED_BUILD = ("16.1.1", "20B101")
 BUNDLE_ID = re.compile(r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+\Z")
 DEFAULT_MAX_BYTES = 512 * 1024 * 1024
 MAX_BYTES = 2 * 1024 * 1024 * 1024
@@ -38,15 +42,15 @@ class AppError(ValueError):
 
 
 def helper_path():
-    return Path(os.environ.get("ICB_APPS_HELPER", str(ROOT / "build/native/icb-apps"))).expanduser()
+    return resolve_helper("ICB_APPS_HELPER", "icb-apps", ROOT)
 
 
 def readiness():
     version = ios_version()
     if version is None:
         return False, "not_ios"
-    if (version.get("ProductVersion"), version.get("ProductBuildVersion")) != VERIFIED_BUILD:
-        return False, "unverified_os_build"
+    if not is_verified_build(version, "apps"):
+        return False, unverified_build_reason(version)
     if not helper_path().is_file():
         return False, "native_helper_missing"
     return True, None
@@ -255,9 +259,14 @@ def _background_store(params, timeout):
         output = _store_directory() / (_store_key(params["bundle_id"]) + ".jsonl")
         descriptor = os.open(str(output), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
         with os.fdopen(descriptor, "wb") as stream:
+            popen_kwargs = {
+                "stdin": subprocess.DEVNULL, "stdout": stream, "stderr": subprocess.DEVNULL,
+                "start_new_session": True, "close_fds": True, "pass_fds": (lease,),
+            }
+            if diagnostic_mode_active():
+                popen_kwargs["env"] = subprocess_env_for_helper(ios_version(), "apps")
             process = subprocess.Popen([str(helper_path()), "store_download", json.dumps(params, ensure_ascii=True)],
-                stdin=subprocess.DEVNULL, stdout=stream, stderr=subprocess.DEVNULL,
-                start_new_session=True, close_fds=True, pass_fds=(lease,))
+                **popen_kwargs)
         deadline = time.monotonic() + timeout
         while True:
             raw = output.read_bytes()
@@ -317,8 +326,11 @@ def _native(command, params, timeout=15):
             if isinstance(completed, dict):
                 return completed
         else:
+            run_kwargs = {"capture_output": True, "text": True, "encoding": "utf-8", "timeout": timeout, "check": False}
+            if diagnostic_mode_active():
+                run_kwargs["env"] = subprocess_env_for_helper(ios_version(), "apps")
             completed = subprocess.run([str(helper_path()), command, json.dumps(params, ensure_ascii=True)],
-                                       capture_output=True, text=True, encoding="utf-8", timeout=timeout, check=False)
+                                       **run_kwargs)
     except subprocess.TimeoutExpired:
         return {"status": "partial", "reason": "native_timeout_outcome_unknown", "outcome_unknown": True}
     except OSError:
@@ -518,10 +530,24 @@ def call(operation, params, request_id=None):
                 limit = _integer(params, "max_bytes", DEFAULT_MAX_BYTES, 1, MAX_BYTES)
                 timeout = _integer(params, "download_timeout_ms", 120000, 1000, 600000) / 1000
         ready, reason = readiness()
+        diagnostic = False
+        version = None
         if not ready:
-            return result(operation, "unavailable", reason=reason, request_id=request_id)
+            if reason in ("unverified_ios26_build", "unverified_os_build"):
+                version = ios_version()
+                gate, diagnostic = check_private_api_build(operation, version, request_id, service="apps")
+                if gate:
+                    return gate
+                if not helper_path().is_file():
+                    return result(operation, "unavailable", reason="native_helper_missing", request_id=request_id)
+            else:
+                return result(operation, "unavailable", reason=reason, request_id=request_id)
+
+        def finish_out(out):
+            return annotate_diagnostic_result(out, version, service="apps") if diagnostic else out
+
         if command == "get":
-            return _finish(operation, _get(bundle), request_id)
+            return finish_out(_finish(operation, _get(bundle), request_id))
         if command == "list":
             payload = _native("list", native_params)
             if payload["status"] == "verified" and (not isinstance(payload.get("apps"), list)
@@ -529,46 +555,46 @@ def call(operation, params, request_id=None):
                 raise AppError("invalid_native_app_list")
             value = _finish(operation, payload, request_id)
             value["complete_for_scope"] = payload["status"] == "verified" and payload.get("has_more") is False
-            return value
+            return finish_out(value)
         if command == "install":
-            return _install(operation, path, params, request_id)
+            return finish_out(_install(operation, path, params, request_id))
         if command == "uninstall":
             before = _get(bundle)
             if before["status"] != "verified":
-                return _finish(operation, before, request_id)
+                return finish_out(_finish(operation, before, request_id))
             if before["app"]["protected"]:
                 raise AppError("protected_app")
             if not before["app"]["installed"] and not before["app"]["placeholder"]:
-                return _finish(operation, before, request_id, changed=False)
-            return _mutation(operation, "uninstall", {"bundle_id": bundle, "installer": _installer(params)}, bundle, verify_ms, request_id)
+                return finish_out(_finish(operation, before, request_id, changed=False))
+            return finish_out(_mutation(operation, "uninstall", {"bundle_id": bundle, "installer": _installer(params)}, bundle, verify_ms, request_id))
         if command == "store_info" or source == "app_store":
             info = _native("store_info", {"app_id": app_id}, timeout=30)
             if info["status"] != "verified":
-                return _finish(operation, info, request_id)
+                return finish_out(_finish(operation, info, request_id))
             app = info.get("app", {})
             bundle = _bundle(app.get("bundle_id"))
             if command == "store_info":
-                return _finish(operation, info, request_id)
+                return finish_out(_finish(operation, info, request_id))
             if params.get("bundle_id") is not None and _bundle(params["bundle_id"]) != bundle:
                 raise AppError("app_store_bundle_id_mismatch")
             if app.get("free_offer") is not True:
-                return result(operation, "unavailable", reason="free_offer_required", data=info, request_id=request_id)
+                return finish_out(result(operation, "unavailable", reason="free_offer_required", data=info, request_id=request_id))
             before = _get(bundle)
             if before["status"] != "verified":
-                return _finish(operation, before, request_id)
+                return finish_out(_finish(operation, before, request_id))
             if before["app"]["installed"] and not before["app"]["placeholder"]:
-                return _finish(operation, before, request_id, changed=False, store=app)
+                return finish_out(_finish(operation, before, request_id, changed=False, store=app))
             if before["app"]["placeholder"]:
-                return result(operation, "partial", reason="store_download_pending", request_id=request_id,
-                              source=SOURCE, data={"bundle_id": bundle, "readback": before, "store": app,
-                                  "next_step": "Inspect the existing App Store download on the device, then call apps.get; do not resubmit this download."})
+                return finish_out(result(operation, "partial", reason="store_download_pending", request_id=request_id,
+                                         source=SOURCE, data={"bundle_id": bundle, "readback": before, "store": app,
+                                             "next_step": "Inspect the existing App Store download on the device, then call apps.get; do not resubmit this download."}))
             # Helper obtains a fresh Apple offer and checks its price again before the request.
-            return _mutation(operation, "store_download", {"app_id": app_id, "bundle_id": bundle},
-                             bundle, verify_ms, request_id, metadata={"store": app})
+            return finish_out(_mutation(operation, "store_download", {"app_id": app_id, "bundle_id": bundle},
+                                        bundle, verify_ms, request_id, metadata={"store": app}))
         with tempfile.TemporaryDirectory(prefix="icb-download-") as temporary:
             path = Path(temporary) / "download.ipa"
             download = _download(url, path, limit, timeout)
-            return _install(operation, path, params, request_id, download)
+            return finish_out(_install(operation, path, params, request_id, download))
     except AppError as error:
         return result(operation, "error", reason=str(error), request_id=request_id)
     except (urllib.error.URLError, TimeoutError, OSError):

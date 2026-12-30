@@ -10,41 +10,38 @@ import os
 import subprocess
 from uuid import UUID
 
+from .bootstrap import resolve_helper
 from .device import ios_version
 from .result import EXIT_CODES, result
+from .runtime_policy import (VERIFIED_BUILD, annotate_diagnostic_result,
+                             check_private_api_build, subprocess_env_for_helper)
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 NATIVE_SCHEMA = "ios-control-bridge.reminders.v1"
 NATIVE_SOURCE = "ReminderKit.REMStore"
-VERIFIED_BUILD = ("16.1.1", "20B101")
 HELPER_TIMEOUT_SECONDS = 12
 
 
 def helper_path():
-    configured = os.environ.get("ICB_REMINDERS_HELPER")
-    if configured:
-        return Path(configured).expanduser()
-    installed = Path("/var/jb/usr/local/bin/icb-reminders")
-    if installed.is_file():
-        return installed
-    return PROJECT_ROOT / "build/native/icb-reminders"
+    return resolve_helper("ICB_REMINDERS_HELPER", "icb-reminders", PROJECT_ROOT)
 
 
 def _gate(operation, request_id):
     version = ios_version()
-    if version is None:
-        return result(operation, "unavailable", reason="not_ios", request_id=request_id)
-    if (version.get("ProductVersion"), version.get("ProductBuildVersion")) != VERIFIED_BUILD:
-        return result(operation, "unavailable", reason="unverified_os_build", request_id=request_id)
+    gate, diagnostic = check_private_api_build(operation, version, request_id, service="reminders")
+    if gate:
+        return gate, version, False
     if not helper_path().is_file():
-        return result(operation, "unavailable", reason="native_helper_missing", request_id=request_id)
-    return None
+        return result(operation, "unavailable", reason="native_helper_missing", request_id=request_id), version, False
+    return None, version, diagnostic
 
 
-def _invoke(arguments, operation, request_id):
+def _invoke(arguments, operation, request_id, *, version=None, diagnostic=False):
+    kwargs = {"capture_output": True, "text": True, "timeout": HELPER_TIMEOUT_SECONDS, "check": False}
+    if diagnostic:
+        kwargs["env"] = subprocess_env_for_helper(version, "reminders")
     try:
-        completed = subprocess.run([str(helper_path())] + arguments, capture_output=True,
-                                   text=True, timeout=HELPER_TIMEOUT_SECONDS, check=False)
+        completed = subprocess.run([str(helper_path())] + arguments, **kwargs)
     except subprocess.TimeoutExpired:
         return None, result(operation, "unavailable", reason="native_process_timeout", request_id=request_id)
     except OSError:
@@ -88,22 +85,26 @@ def _title(params, request_id):
     return value, None
 
 
+def _finish(output, version, diagnostic):
+    return annotate_diagnostic_result(output, version, service="reminders") if diagnostic else output
+
+
 def list_lists(params, request_id=None):
     operation = "reminders.lists"
     if params:
         return result(operation, "error", reason="unknown_parameters", request_id=request_id)
-    gate = _gate(operation, request_id)
+    gate, version, diagnostic = _gate(operation, request_id)
     if gate:
         return gate
-    payload, failure = _invoke(["lists"], operation, request_id)
+    payload, failure = _invoke(["lists"], operation, request_id, version=version, diagnostic=diagnostic)
     if failure:
-        return failure
+        return _finish(failure, version, diagnostic)
     if payload["status"] != "verified":
-        return _failed(operation, payload, request_id)
+        return _finish(_failed(operation, payload, request_id), version, diagnostic)
     if not isinstance(payload.get("lists"), list):
-        return result(operation, "error", reason="native_lists_invalid", request_id=request_id)
-    return result(operation, "verified", data=payload, source=NATIVE_SOURCE,
-                  request_id=request_id, complete=True)
+        return _finish(result(operation, "error", reason="native_lists_invalid", request_id=request_id), version, diagnostic)
+    return _finish(result(operation, "verified", data=payload, source=NATIVE_SOURCE,
+                          request_id=request_id, complete=True), version, diagnostic)
 
 
 def list_reminders(params, request_id=None):
@@ -115,18 +116,18 @@ def list_reminders(params, request_id=None):
     if failure:
         failure["operation"] = operation
         return failure
-    gate = _gate(operation, request_id)
+    gate, version, diagnostic = _gate(operation, request_id)
     if gate:
         return gate
-    payload, failure = _invoke(["list", identifier], operation, request_id)
+    payload, failure = _invoke(["list", identifier], operation, request_id, version=version, diagnostic=diagnostic)
     if failure:
-        return failure
+        return _finish(failure, version, diagnostic)
     if payload["status"] != "verified":
-        return _failed(operation, payload, request_id)
+        return _finish(_failed(operation, payload, request_id), version, diagnostic)
     if not isinstance(payload.get("reminders"), list):
-        return result(operation, "error", reason="native_reminders_invalid", request_id=request_id)
-    return result(operation, "verified", data=payload, source=NATIVE_SOURCE,
-                  request_id=request_id, complete=True)
+        return _finish(result(operation, "error", reason="native_reminders_invalid", request_id=request_id), version, diagnostic)
+    return _finish(result(operation, "verified", data=payload, source=NATIVE_SOURCE,
+                          request_id=request_id, complete=True), version, diagnostic)
 
 
 def create_reminder(params, request_id=None):
@@ -142,22 +143,22 @@ def create_reminder(params, request_id=None):
     if failure:
         failure["operation"] = operation
         return failure
-    gate = _gate(operation, request_id)
+    gate, version, diagnostic = _gate(operation, request_id)
     if gate:
         return gate
-    payload, failure = _invoke(["create", identifier, title], operation, request_id)
+    payload, failure = _invoke(["create", identifier, title], operation, request_id, version=version, diagnostic=diagnostic)
     if failure:
-        return failure
+        return _finish(failure, version, diagnostic)
     if payload["status"] != "verified":
-        return _failed(operation, payload, request_id)
+        return _finish(_failed(operation, payload, request_id), version, diagnostic)
     reminder = payload.get("reminder")
     if (not isinstance(reminder, dict) or reminder.get("title") != title
             or reminder.get("list_id") != identifier or not reminder.get("id")
             or payload.get("created_id") != reminder.get("id")):
-        return result(operation, "partial", data=payload, reason="readback_mismatch",
-                      request_id=request_id, complete=False)
-    return result(operation, "verified", data=payload, source=NATIVE_SOURCE,
-                  request_id=request_id, complete=True)
+        return _finish(result(operation, "partial", data=payload, reason="readback_mismatch",
+                              request_id=request_id, complete=False), version, diagnostic)
+    return _finish(result(operation, "verified", data=payload, source=NATIVE_SOURCE,
+                          request_id=request_id, complete=True), version, diagnostic)
 
 
 def update_reminder(params, request_id=None):
@@ -173,20 +174,20 @@ def update_reminder(params, request_id=None):
     if failure:
         failure["operation"] = operation
         return failure
-    gate = _gate(operation, request_id)
+    gate, version, diagnostic = _gate(operation, request_id)
     if gate:
         return gate
-    payload, failure = _invoke(["update", identifier, title], operation, request_id)
+    payload, failure = _invoke(["update", identifier, title], operation, request_id, version=version, diagnostic=diagnostic)
     if failure:
-        return failure
+        return _finish(failure, version, diagnostic)
     if payload["status"] != "verified":
-        return _failed(operation, payload, request_id)
+        return _finish(_failed(operation, payload, request_id), version, diagnostic)
     reminder = payload.get("reminder")
     if not isinstance(reminder, dict) or reminder.get("id") != identifier or reminder.get("title") != title:
-        return result(operation, "partial", data=payload, reason="readback_mismatch",
-                      request_id=request_id, complete=False)
-    return result(operation, "verified", data=payload, source=NATIVE_SOURCE,
-                  request_id=request_id, complete=True)
+        return _finish(result(operation, "partial", data=payload, reason="readback_mismatch",
+                              request_id=request_id, complete=False), version, diagnostic)
+    return _finish(result(operation, "verified", data=payload, source=NATIVE_SOURCE,
+                          request_id=request_id, complete=True), version, diagnostic)
 
 
 def complete_reminder(params, request_id=None):
@@ -198,20 +199,20 @@ def complete_reminder(params, request_id=None):
     if failure:
         failure["operation"] = operation
         return failure
-    gate = _gate(operation, request_id)
+    gate, version, diagnostic = _gate(operation, request_id)
     if gate:
         return gate
-    payload, failure = _invoke(["complete", identifier], operation, request_id)
+    payload, failure = _invoke(["complete", identifier], operation, request_id, version=version, diagnostic=diagnostic)
     if failure:
-        return failure
+        return _finish(failure, version, diagnostic)
     if payload["status"] != "verified":
-        return _failed(operation, payload, request_id)
+        return _finish(_failed(operation, payload, request_id), version, diagnostic)
     reminder = payload.get("reminder")
     if not isinstance(reminder, dict) or reminder.get("id") != identifier or reminder.get("completed") is not True:
-        return result(operation, "partial", data=payload, reason="readback_mismatch",
-                      request_id=request_id, complete=False)
-    return result(operation, "verified", data=payload, source=NATIVE_SOURCE,
-                  request_id=request_id, complete=True)
+        return _finish(result(operation, "partial", data=payload, reason="readback_mismatch",
+                              request_id=request_id, complete=False), version, diagnostic)
+    return _finish(result(operation, "verified", data=payload, source=NATIVE_SOURCE,
+                          request_id=request_id, complete=True), version, diagnostic)
 
 
 def delete_reminder(params, request_id=None):
@@ -223,16 +224,16 @@ def delete_reminder(params, request_id=None):
     if failure:
         failure["operation"] = operation
         return failure
-    gate = _gate(operation, request_id)
+    gate, version, diagnostic = _gate(operation, request_id)
     if gate:
         return gate
-    payload, failure = _invoke(["delete", identifier], operation, request_id)
+    payload, failure = _invoke(["delete", identifier], operation, request_id, version=version, diagnostic=diagnostic)
     if failure:
-        return failure
+        return _finish(failure, version, diagnostic)
     if payload["status"] != "verified":
-        return _failed(operation, payload, request_id)
+        return _finish(_failed(operation, payload, request_id), version, diagnostic)
     if (payload.get("deleted") is not True or payload.get("reminder_id") != identifier
             or payload.get("readback_complete") is not True):
-        return result(operation, "error", reason="native_delete_inconsistent", request_id=request_id)
-    return result(operation, "verified", data=payload, source=NATIVE_SOURCE,
-                  request_id=request_id, complete=True)
+        return _finish(result(operation, "error", reason="native_delete_inconsistent", request_id=request_id), version, diagnostic)
+    return _finish(result(operation, "verified", data=payload, source=NATIVE_SOURCE,
+                          request_id=request_id, complete=True), version, diagnostic)

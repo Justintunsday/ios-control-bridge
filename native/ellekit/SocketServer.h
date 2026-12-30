@@ -15,11 +15,8 @@
 #include <unistd.h>
 #include <dispatch/dispatch.h>
 
-#ifndef ICB_DIRECTORY
-#define ICB_DIRECTORY "/var/jb/var/run/ios-control-bridge"
-#endif
-#define ICB_SOCKET ICB_DIRECTORY "/spring.sock"
-#define ICB_LOCK ICB_DIRECTORY "/server.lock"
+#include "../common/RootHidePaths.h"
+
 #define ICB_PROTOCOL "ios-control-bridge.spring.v2"
 
 typedef struct {
@@ -132,23 +129,47 @@ static void icb_handle(int fd, const char *generation, ICBSeen seen[128]) {
     bool unknown = command.execution_started && !strncmp(command.action, "set_", 4) && strcmp(command.status, "ok") != 0;
     icb_reply(fd, generation, command.id, command.status, command.readback, unknown, command.detail);
 }
+static bool icb_diagnostic_marker_present(const char *dir) {
+    const char *env_diag = getenv("ICB_DIAGNOSTIC_UNVERIFIED");
+    if (env_diag && strcmp(env_diag, "1") == 0) return true;
+    char marker[PATH_MAX];
+    int n = snprintf(marker, sizeof(marker), "%s/diagnostic_unverified", dir);
+    if (n <= 0 || (size_t)n >= sizeof(marker)) return false;
+    struct stat st;
+    return lstat(marker, &st) == 0 && S_ISREG(st.st_mode)
+        && st.st_uid == geteuid() && (st.st_mode & 0777) == 0600;
+}
 static void icb_serve(void) {
+    char dir[PATH_MAX] = {0};
+#ifdef ICB_DIRECTORY
+    snprintf(dir, sizeof(dir), "%s", ICB_DIRECTORY);
+#else
+    if (!icb_resolve_spring_runtime_dir(dir, sizeof(dir))) return;
+#endif
     char build[64] = {0}; size_t build_size = sizeof(build);
-    if (sysctlbyname("kern.osversion", build, &build_size, NULL, 0) || strcmp(build, "20B101")) return;
+    if (sysctlbyname("kern.osversion", build, &build_size, NULL, 0)) return;
+    if (strcmp(build, "20B101") != 0 && !icb_diagnostic_marker_present(dir)) return;
+
+    char lock_path[PATH_MAX] = {0}, socket_path[PATH_MAX] = {0};
+    int ln = snprintf(lock_path, sizeof(lock_path), "%s/server.lock", dir);
+    int sn = snprintf(socket_path, sizeof(socket_path), "%s/spring.sock", dir);
+    struct sockaddr_un address = {0};
+    if (ln <= 0 || (size_t)ln >= sizeof(lock_path) || sn <= 0 || (size_t)sn >= sizeof(address.sun_path)) return;
+
     struct stat info;
-    if (lstat(ICB_DIRECTORY, &info) || !S_ISDIR(info.st_mode) || info.st_uid != geteuid() || (info.st_mode & 0777) != 0700) return;
-    int lock_fd = open(ICB_LOCK, O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (lstat(dir, &info) || !S_ISDIR(info.st_mode) || info.st_uid != geteuid() || (info.st_mode & 0777) != 0700) return;
+    int lock_fd = open(lock_path, O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0600);
     if (lock_fd < 0) return;
     if (fstat(lock_fd, &info) || !S_ISREG(info.st_mode) || info.st_uid != geteuid()
         || info.st_nlink != 1 || (info.st_mode & 0777) != 0600 || flock(lock_fd, LOCK_EX | LOCK_NB)) { close(lock_fd); return; }
-    if (!lstat(ICB_SOCKET, &info)) {
-        if (!S_ISSOCK(info.st_mode) || info.st_uid != geteuid() || unlink(ICB_SOCKET)) { close(lock_fd); return; }
+    if (!lstat(socket_path, &info)) {
+        if (!S_ISSOCK(info.st_mode) || info.st_uid != geteuid() || unlink(socket_path)) { close(lock_fd); return; }
     } else if (errno != ENOENT) { close(lock_fd); return; }
     int server = socket(AF_UNIX, SOCK_STREAM, 0);
     if (server < 0) { close(lock_fd); return; }
-    struct sockaddr_un address = {0}; address.sun_family = AF_UNIX; address.sun_len = sizeof(address);
-    snprintf(address.sun_path, sizeof(address.sun_path), "%s", ICB_SOCKET);
-    if (bind(server, (struct sockaddr *)&address, sizeof(address)) || chmod(ICB_SOCKET, 0600) || listen(server, 16)) { close(server); close(lock_fd); return; }
+    address.sun_family = AF_UNIX; address.sun_len = sizeof(address);
+    snprintf(address.sun_path, sizeof(address.sun_path), "%s", socket_path);
+    if (bind(server, (struct sockaddr *)&address, sizeof(address)) || chmod(socket_path, 0600) || listen(server, 16)) { close(server); close(lock_fd); return; }
     unsigned char random[16]; char generation[33] = {0};
     arc4random_buf(random, sizeof(random));
     for (int i = 0; i < 16; i++) snprintf(generation+i*2, 3, "%02x", random[i]);

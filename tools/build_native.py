@@ -145,7 +145,10 @@ def main():
     args = parser.parse_args()
     if sys.platform != "darwin":
         raise RuntimeError("build requires an existing Apple-platform toolchain")
-    sdk = Path(args.sdk or "/var/jb/opt/sdks/iPhoneOS16.5.sdk").expanduser()
+    sys.path.insert(0, str(ROOT / "src"))
+    from ios_control_bridge.bootstrap import jbpath
+    default_sdk = jbpath("opt/sdks/iPhoneOS16.5.sdk") or Path("/opt/sdks/iPhoneOS16.5.sdk")
+    sdk = Path(args.sdk or str(default_sdk)).expanduser()
     if not sdk.is_dir():
         raise RuntimeError("set ICB_SDK or --sdk to an installed iPhoneOS SDK")
     tools = {name: shutil.which(name) for name in ("clang", "swiftc", "ldid")}

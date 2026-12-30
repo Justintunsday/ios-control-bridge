@@ -55,8 +55,17 @@ func runReader(activityID: String, diagnostics: Bool) -> ([String: Any], Int32) 
         "scope": ["service": "com.apple.activitykit.output", "selection": "explicit_activity_id"],
         "os_version": version["ProductVersion"] ?? "unknown", "os_build": version["ProductBuildVersion"] ?? "unknown",
         "complete_for_scope": false]
-    guard version["ProductVersion"] as? String == "16.1.1", version["ProductBuildVersion"] as? String == "20B101" else {
-        result["status"] = "unavailable"; result["reason"] = "unverified_os_build"; return (result, 3)
+    let osVersion = version["ProductVersion"] as? String ?? ""
+    let osBuild = version["ProductBuildVersion"] as? String ?? ""
+    let diagnosticUnverified = ProcessInfo.processInfo.environment["ICB_DIAGNOSTIC_UNVERIFIED"] == "1"
+    let verifiedBuild = (osVersion == "16.1.1" && osBuild == "20B101")
+    if !verifiedBuild && !diagnosticUnverified {
+        result["status"] = "unavailable"
+        result["reason"] = osVersion.hasPrefix("26.") ? "unverified_ios26_build" : "unverified_os_build"
+        return (result, 3)
+    }
+    if !verifiedBuild {
+        result["diagnostic_unverified"] = true
     }
     guard let center = ICBCreateActivityCenter() else {
         result["status"] = "unavailable"; result["reason"] = "private_center_abi_mismatch"; return (result, 3)

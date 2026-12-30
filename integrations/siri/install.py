@@ -19,11 +19,18 @@ import time
 import uuid
 
 SOURCE = Path(__file__).resolve().parent
-BASE = Path("/var/jb/var/root/.local/share/ios-control-siri")
+REPO_SRC = SOURCE.parents[1] / "src"
+if str(REPO_SRC) not in sys.path:
+    sys.path.insert(0, str(REPO_SRC))
+from ios_control_bridge.bootstrap import detect_bootstrap, jbpath
+
+_PREFIX, _BOOTSTRAP_TYPE = detect_bootstrap()
+_JB_ROOT = Path(_PREFIX) if _PREFIX else Path("/usr")
+BASE = jbpath("var/root/.local/share/ios-control-siri") or Path("/var/mobile/Library/Assistant/ICBSiriBridge/state")
 DIRECTORY = Path("/var/mobile/Library/Assistant/ICBSiriBridge")
-TWEAK = Path("/var/jb/usr/lib/TweakInject/ICBSiriNativeBridge.dylib")
+TWEAK = jbpath("usr/lib/TweakInject/ICBSiriNativeBridge.dylib") or Path("/usr/lib/TweakInject/ICBSiriNativeBridge.dylib")
 FILTER = TWEAK.with_suffix(".plist")
-JOB = Path("/var/jb/Library/LaunchDaemons/dev.ioscontrol.siri.plist")
+JOB = jbpath("Library/LaunchDaemons/dev.ioscontrol.siri.plist") or Path("/Library/LaunchDaemons/dev.ioscontrol.siri.plist")
 MANIFEST = BASE / "installation.json"
 
 

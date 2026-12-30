@@ -155,13 +155,14 @@ class CalendarBoundaryTests(unittest.TestCase):
         with self.mock_run(payload(event=event)):
             self.assertEqual(create_event({**params, "start": "2026-11-05T18:00:00+08:00"})["status"], "verified")
 
-    def test_unverified_build(self):
+    def test_public_eventkit_not_blocked_by_20b101_gate_on_ios26(self):
+        denied = payload(status="unavailable", reason="calendar_access_denied")
         with patch("ios_control_bridge.calendar.ios_version",
-                   return_value={"ProductVersion": "17.0", "ProductBuildVersion": "other"}), \
-             patch("ios_control_bridge.calendar.subprocess.run",
-                   side_effect=AssertionError("unexpected helper")):
+                   return_value={"ProductVersion": "26.6.2", "ProductBuildVersion": "23G90"}), \
+             self.mock_run(denied, exit_code=3):
             output = list_calendars({})
-        self.assertEqual(output["reason"], "unverified_os_build")
+        self.assertEqual(output["status"], "unavailable")
+        self.assertEqual(output["reason"], "calendar_access_denied")
 
 
 if __name__ == "__main__":

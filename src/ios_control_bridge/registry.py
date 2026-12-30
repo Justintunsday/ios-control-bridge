@@ -7,6 +7,8 @@ from .activities import (get_activity, helper_path as activities_helper_path,
 from .browser import open_helper_path as browser_open_helper_path
 from .device import device_info, ios_version
 from .result import result
+from .runtime_policy import (VERIFIED_BUILD, diagnostic_unverified_context,
+                             is_verified_build, unverified_build_reason)
 from .settings import (SUPPORTED_SETTINGS, available_settings, get_setting,
                        helper_path as settings_helper_path, set_setting)
 
@@ -62,14 +64,14 @@ OPERATIONS = [
 ]
 BY_NAME = {operation.name: operation for operation in OPERATIONS}
 
-SETTINGS_BUILD = ("16.1.1", "20B101")
+SETTINGS_BUILD = VERIFIED_BUILD
 
 
 def _settings_readiness(version):
     if version is None:
         return False, "not_ios"
-    if (version.get("ProductVersion"), version.get("ProductBuildVersion")) != SETTINGS_BUILD:
-        return False, "unverified_os_build"
+    if not is_verified_build(version, "settings"):
+        return False, unverified_build_reason(version)
     if not settings_helper_path().is_file() and not available_settings():
         return False, "adapters_missing"
     return True, None
@@ -88,14 +90,9 @@ def catalog(service=None):
             reason = "not_implemented"
         elif version is None:
             reason = "not_ios"
-        elif operation.name == "activities.get":
-            if (version.get("ProductVersion"), version.get("ProductBuildVersion")) != ("16.1.1", "20B101"):
-                ready, reason = False, "unverified_os_build"
-            elif not activities_helper_path().is_file():
-                ready, reason = False, "native_helper_missing"
         elif operation.name in ("activities.get", "activities.watch"):
-            if (version.get("ProductVersion"), version.get("ProductBuildVersion")) != ("16.1.1", "20B101"):
-                ready, reason = False, "unverified_os_build"
+            if not is_verified_build(version, "activities"):
+                ready, reason = False, unverified_build_reason(version)
             elif not activities_helper_path().is_file():
                 ready, reason = False, "native_helper_missing"
         elif operation.name.startswith("settings."):
@@ -105,16 +102,22 @@ def catalog(service=None):
         elif operation.name.startswith("apps."):
             ready, reason = apps.readiness()
         elif operation.name == "browser.open":
-            if not browser_open_helper_path().is_file():
+            if not is_verified_build(version, "browser.open"):
+                ready, reason = False, unverified_build_reason(version)
+            elif not browser_open_helper_path().is_file():
                 ready, reason = False, "native_helper_missing"
         elif operation.name.startswith("alarms."):
-            if not alarms.helper_path().is_file():
+            if not is_verified_build(version, "alarms"):
+                ready, reason = False, unverified_build_reason(version)
+            elif not alarms.helper_path().is_file():
                 ready, reason = False, "native_helper_missing"
         elif operation.name.startswith("calendar."):
             if not calendar.helper_path().is_file():
                 ready, reason = False, "native_helper_missing"
         elif operation.name.startswith("reminders."):
-            if not reminders.helper_path().is_file():
+            if not is_verified_build(version, "reminders"):
+                ready, reason = False, unverified_build_reason(version)
+            elif not reminders.helper_path().is_file():
                 ready, reason = False, "native_helper_missing"
         row["runtime"] = {"ready_to_query": ready, "reason": reason}
         if operation.name.startswith("settings."):
@@ -130,7 +133,7 @@ def catalog(service=None):
     return rows
 
 
-def invoke(operation, params, request_id=None):
+def invoke(operation, params, request_id=None, *, allow_unverified_diagnostic=False):
     definition = BY_NAME.get(operation)
     if definition is None:
         return result(operation, "error", reason="unknown_operation", request_id=request_id)
@@ -139,6 +142,11 @@ def invoke(operation, params, request_id=None):
     if not definition.implemented:
         return result(operation, "unavailable", reason="not_implemented",
                       data={"implemented": False, "mutates": definition.mutates}, request_id=request_id)
+    with diagnostic_unverified_context(allow_unverified_diagnostic):
+        return _dispatch(operation, params, request_id)
+
+
+def _dispatch(operation, params, request_id):
     if operation == "activities.get":
         return get_activity(params, request_id)
     if operation == "device.info":

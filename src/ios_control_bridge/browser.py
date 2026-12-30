@@ -156,8 +156,9 @@ class TextParser(HTMLParser):
 
 
 def open_helper_path():
-    configured = os.environ.get("ICB_OPEN_URL_HELPER")
-    return Path(configured).expanduser() if configured else PROJECT_ROOT / "build/native/icb-open-url"
+    from .bootstrap import resolve_helper
+    return resolve_helper("ICB_OPEN_URL_HELPER", "icb-open-url", PROJECT_ROOT,
+                          installed_names=("icb-open-url", "icb-browser"))
 
 
 def _clean_url(href):
@@ -305,6 +306,10 @@ def read(params, request_id=None):
 
 
 def open_url(params, request_id=None):
+    from .device import ios_version
+    from .runtime_policy import (annotate_diagnostic_result,
+                                 check_private_api_build,
+                                 subprocess_env_for_helper)
     operation = "browser.open"
     extra = set(params) - {"url"}
     if extra:
@@ -315,32 +320,50 @@ def open_url(params, request_id=None):
     parsed = urllib.parse.urlsplit(url)
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
         return result(operation, "error", reason="unsupported_url_scheme", request_id=request_id)
+    version = ios_version()
+    diagnostic = False
+    if version is not None:
+        gate, diagnostic = check_private_api_build(operation, version, request_id, service="browser.open")
+        if gate:
+            return gate
     helper = open_helper_path()
     if not helper.is_file():
         return result(operation, "unavailable", reason="native_helper_missing", request_id=request_id)
+    kwargs = {"capture_output": True, "text": True, "timeout": 15, "check": False}
+    if diagnostic:
+        kwargs["env"] = subprocess_env_for_helper(version, "browser.open")
     try:
-        completed = subprocess.run([str(helper), url], capture_output=True, text=True,
-                                   timeout=15, check=False)
+        completed = subprocess.run([str(helper), url], **kwargs)
     except subprocess.TimeoutExpired:
-        return result(operation, "unavailable", reason="native_process_timeout", request_id=request_id)
+        out = result(operation, "unavailable", reason="native_process_timeout", request_id=request_id)
+        return annotate_diagnostic_result(out, version, service="browser.open") if diagnostic else out
     except OSError:
-        return result(operation, "unavailable", reason="native_process_unavailable", request_id=request_id)
+        out = result(operation, "unavailable", reason="native_process_unavailable", request_id=request_id)
+        return annotate_diagnostic_result(out, version, service="browser.open") if diagnostic else out
     try:
         payload = json.loads(completed.stdout)
     except (TypeError, ValueError):
-        return result(operation, "error", reason="invalid_native_json", request_id=request_id)
+        out = result(operation, "error", reason="invalid_native_json", request_id=request_id)
+        return annotate_diagnostic_result(out, version, service="browser.open") if diagnostic else out
     if not isinstance(payload, dict) or payload.get("schema") != OPEN_URL_SCHEMA:
-        return result(operation, "error", reason="native_schema_mismatch", request_id=request_id)
+        out = result(operation, "error", reason="native_schema_mismatch", request_id=request_id)
+        return annotate_diagnostic_result(out, version, service="browser.open") if diagnostic else out
     if payload.get("source") != OPEN_URL_SOURCE:
-        return result(operation, "error", reason="native_source_mismatch", request_id=request_id)
+        out = result(operation, "error", reason="native_source_mismatch", request_id=request_id)
+        return annotate_diagnostic_result(out, version, service="browser.open") if diagnostic else out
     if payload.get("url") != url:
-        return result(operation, "error", reason="native_url_mismatch", request_id=request_id)
+        out = result(operation, "error", reason="native_url_mismatch", request_id=request_id)
+        return annotate_diagnostic_result(out, version, service="browser.open") if diagnostic else out
     if payload.get("status") not in EXIT_CODES:
-        return result(operation, "error", reason="native_status_invalid", request_id=request_id)
+        out = result(operation, "error", reason="native_status_invalid", request_id=request_id)
+        return annotate_diagnostic_result(out, version, service="browser.open") if diagnostic else out
     if completed.returncode != EXIT_CODES[payload["status"]]:
-        return result(operation, "error", reason="native_exit_status_mismatch", request_id=request_id)
+        out = result(operation, "error", reason="native_exit_status_mismatch", request_id=request_id)
+        return annotate_diagnostic_result(out, version, service="browser.open") if diagnostic else out
     if payload["status"] == "verified" and payload.get("opened") is not True:
-        return result(operation, "error", reason="native_open_inconsistent", request_id=request_id)
-    return result(operation, payload["status"], data=payload, reason=payload.get("reason"),
-                  source=OPEN_URL_SOURCE, request_id=request_id,
-                  complete=payload["status"] == "verified")
+        out = result(operation, "error", reason="native_open_inconsistent", request_id=request_id)
+        return annotate_diagnostic_result(out, version, service="browser.open") if diagnostic else out
+    out = result(operation, payload["status"], data=payload, reason=payload.get("reason"),
+                 source=OPEN_URL_SOURCE, request_id=request_id,
+                 complete=payload["status"] == "verified")
+    return annotate_diagnostic_result(out, version, service="browser.open") if diagnostic else out

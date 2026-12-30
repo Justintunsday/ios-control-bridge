@@ -108,7 +108,7 @@ static id kvc_value(id object, NSString *key) {
 
 static NSArray *lists(void) {
     id store = rem_store();
-    if (!store) return nil;
+    if (!store || !ICBABI(store, "fetchListsForEventKitBridgingWithError:", "@24@0:8^@16")) return nil;
     NSError *error = nil;
     id value = ((id (*)(id, SEL, NSError **))objc_msgSend)(
         store, sel_registerName("fetchListsForEventKitBridgingWithError:"), &error);
@@ -126,6 +126,7 @@ static id find_list(NSString *identifier) {
 }
 
 static NSArray *reminders_in_list(id list) {
+    if (!list || !ICBABI(list, "fetchRemindersWithError:", "@24@0:8^@16")) return nil;
     NSError *error = nil;
     id value = ((id (*)(id, SEL, NSError **))objc_msgSend)(
         list, sel_registerName("fetchRemindersWithError:"), &error);
@@ -179,6 +180,7 @@ static NSDictionary *reminder_description(id reminder, id list) {
 }
 
 static BOOL save_request(id request, NSError **error) {
+    if (!request || !ICBABI(request, "saveSynchronouslyWithError:", "B24@0:8^@16")) return NO;
     return ((BOOL (*)(id, SEL, NSError **))objc_msgSend)(
         request, sel_registerName("saveSynchronouslyWithError:"), error);
 }

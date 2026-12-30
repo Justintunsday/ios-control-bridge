@@ -49,8 +49,11 @@ def receive(stream):
 
 
 def main():
+    sys.path.insert(0, str(ROOT / "src"))
+    from ios_control_bridge.bootstrap import jbpath
+    default_sdk = jbpath("opt/sdks/iPhoneOS16.5.sdk") or Path("/opt/sdks/iPhoneOS16.5.sdk")
     parser = argparse.ArgumentParser()
-    parser.add_argument("--sdk", default=os.environ.get("ICB_SDK", "/var/jb/opt/sdks/iPhoneOS16.5.sdk"))
+    parser.add_argument("--sdk", default=os.environ.get("ICB_SDK", str(default_sdk)))
     args = parser.parse_args()
     if sys.platform != "darwin": raise RuntimeError("run with the device Apple toolchain")
     clang, ldid = shutil.which("clang"), shutil.which("ldid")

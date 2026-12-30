@@ -24,7 +24,14 @@ int main(int argc,char *argv[]){@autoreleasepool{@try{
     NSString *requested=write?[NSString stringWithUTF8String:argv[2]]:nil;
     if(write&&![@[@"zh-CN",@"en-US"] containsObject:requested])return finish(@"error",@"unsupported_language",nil);
     char build[64]={0};size_t length=sizeof(build);sysctlbyname("kern.osversion",build,&length,NULL,0);
-    if(strcmp(build,"20B101"))return finish(@"unavailable",@"unverified_os_build",nil);
+    NSDictionary *sysVer=[NSDictionary dictionaryWithContentsOfFile:@"/System/Library/CoreServices/SystemVersion.plist"];
+    NSString *osVer=[sysVer[@"ProductVersion"] isKindOfClass:NSString.class]?sysVer[@"ProductVersion"]:@"";
+    const char *diagEnv=getenv("ICB_DIAGNOSTIC_UNVERIFIED");
+    BOOL diagAllowed=diagEnv&&!strcmp(diagEnv,"1");
+    if(strcmp(build,"20B101")&&!diagAllowed){
+        NSString *reason=[osVer hasPrefix:@"26."]?@"unverified_ios26_build":@"unverified_os_build";
+        return finish(@"unavailable",reason,nil);
+    }
     if(getuid()!=501)return finish(@"unavailable",@"requires_mobile_user",nil);
     if(!dlopen("/System/Library/PrivateFrameworks/AssistantServices.framework/AssistantServices",RTLD_NOW))return finish(@"unavailable",@"framework_missing",nil);
     Class cls=objc_getClass("AFPreferences");

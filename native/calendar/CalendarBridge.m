@@ -88,7 +88,17 @@ static NSDictionary *calendar_description(EKCalendar *calendar) {
 
 static EKEventStore *make_store(void) {
     EKAuthorizationStatus status = [EKEventStore authorizationStatusForEntityType:EKEntityTypeEvent];
-    if (status != EKAuthorizationStatusAuthorized) return nil;
+#if defined(__IPHONE_17_0) && __IPHONE_OS_VERSION_MAX_ALLOWED >= __IPHONE_17_0
+    if (@available(iOS 17.0, *)) {
+        if (status != EKAuthorizationStatusFullAccess) return nil;
+    } else
+#endif
+    {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        if (status != EKAuthorizationStatusAuthorized) return nil;
+#pragma clang diagnostic pop
+    }
     return [[EKEventStore alloc] init];
 }
 

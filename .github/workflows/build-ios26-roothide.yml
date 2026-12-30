@@ -1,0 +1,89 @@
+name: iOS 26 RootHide & Rootless Build and Verification
+
+on:
+  push:
+    branches: [main, 'port/**', 'codex/**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ubuntu-tests-and-packaging:
+    name: Python Core, iOS 26 Policy & Deb Layout Tests (Ubuntu 24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      matrix:
+        python: ['3.9', '3.12']
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: Run full Python unit test suite
+        run: python -m unittest discover -s tests -v
+
+      - name: Build and statically verify RootHide & Rootless .deb layouts
+        run: |
+          python scripts/package_deb.py --scheme both --output-dir build/ci-layout-debs
+          python scripts/verify_deb.py build/ci-layout-debs/*.deb
+
+      - name: Verify vPhone acceptance script CLI and syntax
+        run: |
+          python scripts/vphone_verify_ios26.py --help
+
+  macos-26-native-and-debs:
+    name: Build All Native Helpers, Tweaks & Debs (macos-26 / Xcode 26.2)
+    runs-on: macos-26
+    timeout-minutes: 25
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify Xcode 26.2 & iPhoneOS SDK
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          xcrun --sdk iphoneos --show-sdk-path
+
+      - name: Compile all native helpers, tweaks, launcher & package RootHide + Rootless .debs
+        run: |
+          python3 scripts/build_native_ios26.py \
+            --scheme both \
+            --output-dir build/ios26-out \
+            --package
+
+      - name: Write BUILD_PASSED / UNVERIFIED ON DEVICE summary
+        run: |
+          {
+            echo "## iOS 26 Native Build Summary (BUILD_PASSED / UNVERIFIED ON DEVICE)"
+            echo ""
+            echo "- **SDK**: $(xcrun --sdk iphoneos --show-sdk-version)"
+            echo "- **Xcode**: $(xcodebuild -version | tr '\n' ' ')"
+            echo "- **Device Verification Status**: \`UNVERIFIED_ON_DEVICE\` (requires real vPhone / iOS 26.6.2 execution)"
+            echo ""
+            echo "### Debian Packages (SHA-256)"
+            echo '```'
+            shasum -a 256 build/ios26-out/debs/*.deb
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Build Artifacts (BUILD_PASSED / UNVERIFIED ON DEVICE)
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-control-bridge-ios26-roothide-BUILD_PASSED-UNVERIFIED_ON_DEVICE
+          path: |
+            build/ios26-out/debs/*.deb
+            build/ios26-out/BUILD_SUMMARY_UNVERIFIED_ON_DEVICE.json
+            build/ios26-out/roothide/build-manifest.json
+            build/ios26-out/rootless/build-manifest.json
+            build/ios26-out/roothide/helpers/
+            build/ios26-out/roothide/tweaks/
+            build/ios26-out/roothide/siri/
+            build/ios26-out/roothide/launcher/
+          if-no-files-found: error
