@@ -1,12 +1,14 @@
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 #import <AVFoundation/AVFoundation.h>
+#import <dlfcn.h>
 #import <math.h>
 #import <objc/message.h>
 #import <stdio.h>
 #import <stdlib.h>
 #import <string.h>
 #import <unistd.h>
+#include "../common/RuntimeABI.h"
 
 /*
  * Device-side adapter for settings that have no public app-context API.
@@ -87,8 +89,10 @@ static NSDictionary *unavailable_setting(NSString *setting) {
 #pragma mark - Volume (AVSystemController)
 
 static id volume_controller(void) {
+    dlopen("/System/Library/PrivateFrameworks/Celestial.framework/Celestial", RTLD_LAZY | RTLD_LOCAL);
+    dlopen("/System/Library/PrivateFrameworks/MediaExperience.framework/MediaExperience", RTLD_LAZY | RTLD_LOCAL);
     Class cls = NSClassFromString(@"AVSystemController");
-    if (!cls) {
+    if (!cls || !ICBABI((id)cls, "sharedAVSystemController", "@16@0:8")) {
         return nil;
     }
     SEL selector = sel_registerName("sharedAVSystemController");
@@ -96,7 +100,7 @@ static id volume_controller(void) {
 }
 
 static BOOL read_volume(id controller, float *value) {
-    if (!controller || !value) {
+    if (!controller || !value || !ICBABI(controller, "getVolume:forCategory:", "B32@0:8^f16@24")) {
         return NO;
     }
     SEL selector = sel_registerName("getVolume:forCategory:");
@@ -104,7 +108,7 @@ static BOOL read_volume(id controller, float *value) {
 }
 
 static BOOL write_volume(id controller, float value) {
-    if (!controller) {
+    if (!controller || !ICBABI(controller, "setVolumeTo:forCategory:", "B28@0:8f16@20")) {
         return NO;
     }
     SEL selector = sel_registerName("setVolumeTo:forCategory:");
@@ -116,6 +120,10 @@ static NSDictionary *get_volume(void) {
     if (!controller) {
         return base_response(@"unavailable", VOLUME_SETTING, VOLUME_SOURCE,
                              @{@"reason": @"system_class_unavailable"});
+    }
+    if (!ICBABI(controller, "getVolume:forCategory:", "B32@0:8^f16@24")) {
+        return base_response(@"unavailable", VOLUME_SETTING, VOLUME_SOURCE,
+                             @{@"reason": @"private_abi_mismatch"});
     }
     float value = -1.0f;
     if (!read_volume(controller, &value)) {
@@ -133,6 +141,11 @@ static NSDictionary *set_volume(double requested) {
     if (!controller) {
         return base_response(@"unavailable", VOLUME_SETTING, VOLUME_SOURCE,
                              @{@"reason": @"system_class_unavailable"});
+    }
+    if (!ICBABI(controller, "getVolume:forCategory:", "B32@0:8^f16@24")
+        || !ICBABI(controller, "setVolumeTo:forCategory:", "B28@0:8f16@20")) {
+        return base_response(@"unavailable", VOLUME_SETTING, VOLUME_SOURCE,
+                             @{@"reason": @"private_abi_mismatch"});
     }
     float before = -1.0f;
     if (!read_volume(controller, &before)) {
@@ -168,17 +181,22 @@ static NSDictionary *set_volume(double requested) {
 #pragma mark - Display brightness (BrightnessSystemClient)
 
 static id brightness_client(void) {
+    dlopen("/System/Library/PrivateFrameworks/CoreBrightness.framework/CoreBrightness", RTLD_LAZY | RTLD_LOCAL);
     Class cls = NSClassFromString(@"BrightnessSystemClient");
     if (!cls) {
         return nil;
     }
+    id allocated = [cls alloc];
+    if (!allocated || !ICBABI(allocated, "init", "@16@0:8")) {
+        return nil;
+    }
     SEL initialize = sel_registerName("init");
-    return ((id (*)(id, SEL))objc_msgSend)((id)[cls alloc], initialize);
+    return ((id (*)(id, SEL))objc_msgSend)(allocated, initialize);
 }
 
 static id copy_brightness_property(NSString *key) {
     id client = brightness_client();
-    if (!client) {
+    if (!client || !ICBABI(client, "copyPropertyForKey:", "@24@0:8@16")) {
         return nil;
     }
     SEL selector = sel_registerName("copyPropertyForKey:");
@@ -213,7 +231,7 @@ static BOOL read_brightness(double *value, double *nits) {
 
 static BOOL write_brightness(double value) {
     id client = brightness_client();
-    if (!client) {
+    if (!client || !ICBABI(client, "setProperty:forKey:", "B32@0:8@16@24")) {
         return NO;
     }
     SEL selector = sel_registerName("setProperty:forKey:");
@@ -221,9 +239,14 @@ static BOOL write_brightness(double value) {
 }
 
 static NSDictionary *get_brightness(void) {
-    if (!brightness_client()) {
+    id client = brightness_client();
+    if (!client) {
         return base_response(@"unavailable", BRIGHTNESS_SETTING, BRIGHTNESS_SOURCE,
                              @{@"reason": @"system_class_unavailable"});
+    }
+    if (!ICBABI(client, "copyPropertyForKey:", "@24@0:8@16")) {
+        return base_response(@"unavailable", BRIGHTNESS_SETTING, BRIGHTNESS_SOURCE,
+                             @{@"reason": @"private_abi_mismatch"});
     }
     double value = -1.0;
     double nits = -1.0;
@@ -242,9 +265,15 @@ static NSDictionary *get_brightness(void) {
 }
 
 static NSDictionary *set_brightness(double requested) {
-    if (!brightness_client()) {
+    id client = brightness_client();
+    if (!client) {
         return base_response(@"unavailable", BRIGHTNESS_SETTING, BRIGHTNESS_SOURCE,
                              @{@"reason": @"system_class_unavailable"});
+    }
+    if (!ICBABI(client, "copyPropertyForKey:", "@24@0:8@16")
+        || !ICBABI(client, "setProperty:forKey:", "B32@0:8@16@24")) {
+        return base_response(@"unavailable", BRIGHTNESS_SETTING, BRIGHTNESS_SOURCE,
+                             @{@"reason": @"private_abi_mismatch"});
     }
     double before = -1.0;
     if (!read_brightness(&before, NULL)) {
@@ -302,31 +331,35 @@ static int usage(void) {
 
 int main(int argc, char **argv) {
     @autoreleasepool {
-        if (argc < 3) {
+        @try {
+            if (argc < 3) {
+                return usage();
+            }
+            NSString *command = [NSString stringWithUTF8String:argv[1]];
+            NSString *setting = [NSString stringWithUTF8String:argv[2]];
+            if (![setting isEqualToString:VOLUME_SETTING] && ![setting isEqualToString:BRIGHTNESS_SETTING]) {
+                return emit(unavailable_setting(setting));
+            }
+            if ([command isEqualToString:@"get"]) {
+                if (argc != 3) {
+                    return usage();
+                }
+                return emit([setting isEqualToString:VOLUME_SETTING] ? get_volume() : get_brightness());
+            }
+            if ([command isEqualToString:@"set"]) {
+                if (argc != 4) {
+                    return usage();
+                }
+                double value = 0.0;
+                if (!parse_value(argv[3], &value)) {
+                    NSString *source = [setting isEqualToString:VOLUME_SETTING] ? VOLUME_SOURCE : BRIGHTNESS_SOURCE;
+                    return emit(error_response(setting, source, @"invalid_value"));
+                }
+                return emit([setting isEqualToString:VOLUME_SETTING] ? set_volume(value) : set_brightness(value));
+            }
             return usage();
+        } @catch (__unused NSException *exception) {
+            return emit(base_response(@"unavailable", @"", @"", @{@"reason": @"private_call_exception"}));
         }
-        NSString *command = [NSString stringWithUTF8String:argv[1]];
-        NSString *setting = [NSString stringWithUTF8String:argv[2]];
-        if (![setting isEqualToString:VOLUME_SETTING] && ![setting isEqualToString:BRIGHTNESS_SETTING]) {
-            return emit(unavailable_setting(setting));
-        }
-        if ([command isEqualToString:@"get"]) {
-            if (argc != 3) {
-                return usage();
-            }
-            return emit([setting isEqualToString:VOLUME_SETTING] ? get_volume() : get_brightness());
-        }
-        if ([command isEqualToString:@"set"]) {
-            if (argc != 4) {
-                return usage();
-            }
-            double value = 0.0;
-            if (!parse_value(argv[3], &value)) {
-                NSString *source = [setting isEqualToString:VOLUME_SETTING] ? VOLUME_SOURCE : BRIGHTNESS_SOURCE;
-                return emit(error_response(setting, source, @"invalid_value"));
-            }
-            return emit([setting isEqualToString:VOLUME_SETTING] ? set_volume(value) : set_brightness(value));
-        }
-        return usage();
     }
 }

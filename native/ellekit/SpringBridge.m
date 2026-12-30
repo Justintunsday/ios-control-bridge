@@ -141,8 +141,16 @@ static bool execute_bluetooth_get(char *detail, size_t detail_size, int *value) 
         return false;
     }
     if (!manager) {
-        manager = ((id (*)(id, SEL))objc_msgSend)((id)cls, sel_registerName("alloc"));
-        manager = ((id (*)(id, SEL))objc_msgSend)(manager, sel_registerName("init"));
+        if (!ICBABI((id)cls, "alloc", "@16@0:8")) {
+            snprintf(detail, detail_size, "abi_mismatch");
+            return false;
+        }
+        id allocated = ((id (*)(id, SEL))objc_msgSend)((id)cls, sel_registerName("alloc"));
+        if (!allocated || !ICBABI(allocated, "init", "@16@0:8")) {
+            snprintf(detail, detail_size, "abi_mismatch");
+            return false;
+        }
+        manager = ((id (*)(id, SEL))objc_msgSend)(allocated, sel_registerName("init"));
     }
     if (!manager) {
         snprintf(detail, detail_size, "init_failed");
@@ -159,15 +167,26 @@ static bool execute_bluetooth_get(char *detail, size_t detail_size, int *value) 
 
 
 static bool execute_airplane_get(char *detail, size_t detail_size, int *value) {
+    static void *handle = NULL;
     static id preferences = nil;
+    if (!handle) handle = dlopen("/System/Library/PrivateFrameworks/AppSupport.framework/AppSupport",
+                                 RTLD_LAZY | RTLD_LOCAL);
     Class cls = objc_getClass("RadiosPreferences");
     if (!cls) {
         snprintf(detail, detail_size, "class_unavailable");
         return false;
     }
     if (!preferences) {
-        preferences = ((id (*)(id, SEL))objc_msgSend)((id)cls, sel_registerName("alloc"));
-        preferences = ((id (*)(id, SEL))objc_msgSend)(preferences, sel_registerName("init"));
+        if (!ICBABI((id)cls, "alloc", "@16@0:8")) {
+            snprintf(detail, detail_size, "abi_mismatch");
+            return false;
+        }
+        id allocated = ((id (*)(id, SEL))objc_msgSend)((id)cls, sel_registerName("alloc"));
+        if (!allocated || !ICBABI(allocated, "init", "@16@0:8")) {
+            snprintf(detail, detail_size, "abi_mismatch");
+            return false;
+        }
+        preferences = ((id (*)(id, SEL))objc_msgSend)(allocated, sel_registerName("init"));
     }
     if (!preferences) {
         snprintf(detail, detail_size, "init_failed");

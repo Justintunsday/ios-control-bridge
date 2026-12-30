@@ -12,6 +12,7 @@
 #import <signal.h>
 #import <sys/wait.h>
 #import <errno.h>
+#include "../common/RootHidePaths.h"
 
 /* Fixed operations only. Method signatures are checked before every private call.
  * The installation selectors below were observed on 16.1.1 / 20B101.
@@ -169,7 +170,14 @@ static NSDictionary *trollStore(BOOL install) {
     posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
     posix_spawnattr_t attr; posix_spawnattr_init(&attr);
     posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETPGROUP); posix_spawnattr_setpgroup(&attr, 0);
-    char *env[] = {"PATH=/var/jb/usr/bin:/var/jb/bin:/usr/bin:/bin", NULL};
+    char path_env[PATH_MAX * 2 + 64];
+    char jbroot_buf[PATH_MAX];
+    if (icb_resolve_jbroot(jbroot_buf, sizeof(jbroot_buf))) {
+        snprintf(path_env, sizeof(path_env), "PATH=%s/usr/bin:%s/bin:/usr/bin:/bin", jbroot_buf, jbroot_buf);
+    } else {
+        snprintf(path_env, sizeof(path_env), "PATH=/usr/bin:/bin");
+    }
+    char *env[] = {path_env, NULL};
     pid_t pid = 0; int spawnError = posix_spawn(&pid, helper.UTF8String, &actions, &attr, argv, env);
     posix_spawn_file_actions_destroy(&actions); posix_spawnattr_destroy(&attr);
     if (spawnError) return response(@"unavailable", @"trollstore_process_unavailable");
@@ -349,7 +357,13 @@ int main(int argc, char **argv) {
         arguments = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
         if (![arguments isKindOfClass:NSDictionary.class]) { arguments = @{}; return emit(response(@"error", @"invalid_parameters")); }
         NSDictionary *version = [NSDictionary dictionaryWithContentsOfFile:@"/System/Library/CoreServices/SystemVersion.plist"];
-        if (![version[@"ProductVersion"] isEqual:@"16.1.1"] || ![version[@"ProductBuildVersion"] isEqual:@"20B101"]) return emit(response(@"unavailable", @"unverified_os_build"));
+        NSString *osVer = [version[@"ProductVersion"] isKindOfClass:NSString.class] ? version[@"ProductVersion"] : @"";
+        NSString *osBuild = [version[@"ProductBuildVersion"] isKindOfClass:NSString.class] ? version[@"ProductBuildVersion"] : @"";
+        const char *diagEnv = getenv("ICB_DIAGNOSTIC_UNVERIFIED");
+        BOOL diagAllowed = diagEnv && strcmp(diagEnv, "1") == 0;
+        if ((![osVer isEqual:@"16.1.1"] || ![osBuild isEqual:@"20B101"]) && !diagAllowed) {
+            return emit(response(@"unavailable", [osVer hasPrefix:@"26."] ? @"unverified_ios26_build" : @"unverified_os_build"));
+        }
         BOOL storeCommand = [command isEqual:@"store_info"] || [command isEqual:@"store_download"];
         if (storeCommand && getuid() == 0) {
             struct passwd *user = getpwnam("mobile");

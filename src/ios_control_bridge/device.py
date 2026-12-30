@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 
+from .bootstrap import detect_bootstrap, resolve_executable
 from .result import result
 
 SYSTEM_VERSION = Path("/System/Library/CoreServices/SystemVersion.plist")
@@ -29,21 +30,31 @@ def device_info(request_id=None):
     version = ios_version()
     if version is None:
         return result("device.info", "unavailable", reason="not_ios", request_id=request_id)
+    prefix, btype = detect_bootstrap()
     data = {
         "os_version": version.get("ProductVersion"),
         "os_build": version.get("ProductBuildVersion"),
         "product_name": version.get("ProductName"),
         "uid": os.geteuid(),
-        "bootstrap_prefix": "/var/jb" if Path("/var/jb").is_dir() else None,
+        "bootstrap_prefix": prefix,
+        "bootstrap_type": btype,
         "model": None,
     }
     sysctl = shutil.which("sysctl")
     if sysctl is None:
-        for candidate in ("/usr/sbin/sysctl", "/usr/bin/sysctl", "/var/jb/usr/sbin/sysctl",
-                          "/var/jb/usr/bin/sysctl", "/var/jb/sbin/sysctl"):
+        candidates = ["/usr/sbin/sysctl", "/usr/bin/sysctl"]
+        if prefix:
+            candidates.extend([
+                str(Path(prefix) / "usr/sbin/sysctl"),
+                str(Path(prefix) / "usr/bin/sysctl"),
+                str(Path(prefix) / "sbin/sysctl"),
+            ])
+        for candidate in candidates:
             if os.path.exists(candidate):
                 sysctl = candidate
                 break
+    if sysctl is None:
+        sysctl = resolve_executable("sysctl", "usr/sbin/sysctl", "usr/bin/sysctl", "sbin/sysctl")
     if sysctl:
         try:
             model = subprocess.run([sysctl, "-n", "hw.machine"], capture_output=True,

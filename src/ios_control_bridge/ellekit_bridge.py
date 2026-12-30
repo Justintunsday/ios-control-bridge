@@ -9,14 +9,38 @@ import sys
 import time
 import uuid
 
-DIRECTORY = Path(os.environ.get("ICB_ELLEKIT_DIR", "/var/jb/var/run/ios-control-bridge"))
+from .bootstrap import resolve_spring_runtime_dir, resolve_tweak_path
+
+DIRECTORY = resolve_spring_runtime_dir()
 SOCKET_PATH = DIRECTORY / "spring.sock"
-BRIDGE_DYLIB = Path("/var/jb/usr/lib/TweakInject/icbridge.dylib")
+BRIDGE_DYLIB = resolve_tweak_path("icbridge.dylib") or Path("/usr/lib/TweakInject/icbridge.dylib")
+_DEFAULT_DIRECTORY = DIRECTORY
+_DEFAULT_SOCKET_PATH = SOCKET_PATH
+_DEFAULT_BRIDGE_DYLIB = BRIDGE_DYLIB
 PROTOCOL = "ios-control-bridge.spring.v2"
 ALLOWED_ACTIONS = {"get_low_power", "set_low_power", "get_orientation_lock",
                    "set_orientation_lock", "get_wifi", "get_airplane", "get_bluetooth"}
 DEFAULT_TIMEOUT = 6.0
 MAX_MESSAGE = 4096
+
+
+def _active_paths():
+    if DIRECTORY != _DEFAULT_DIRECTORY:
+        socket_path = SOCKET_PATH if SOCKET_PATH != _DEFAULT_SOCKET_PATH else DIRECTORY / "spring.sock"
+        return DIRECTORY, socket_path
+    if SOCKET_PATH != _DEFAULT_SOCKET_PATH:
+        return DIRECTORY, SOCKET_PATH
+    if os.environ.get("ICB_ELLEKIT_DIR") or os.environ.get("ICB_BOOTSTRAP_ROOT"):
+        directory = resolve_spring_runtime_dir()
+        return directory, directory / "spring.sock"
+    return DIRECTORY, SOCKET_PATH
+
+
+def bridge_dylib_path():
+    if BRIDGE_DYLIB != _DEFAULT_BRIDGE_DYLIB:
+        return BRIDGE_DYLIB
+    resolved = resolve_tweak_path("icbridge.dylib")
+    return resolved if resolved is not None else BRIDGE_DYLIB
 
 
 def _endpoint_owner():
@@ -31,9 +55,10 @@ def _secure_endpoint():
     owner = _endpoint_owner()
     if owner is None:
         return None
+    directory_path, socket_path = _active_paths()
     try:
-        directory = DIRECTORY.lstat()
-        endpoint = SOCKET_PATH.lstat()
+        directory = directory_path.lstat()
+        endpoint = socket_path.lstat()
     except OSError:
         return None
     if (not stat.S_ISDIR(directory.st_mode) or directory.st_uid != owner
@@ -58,7 +83,7 @@ def _peer_uid(stream):
 
 
 def available():
-    return BRIDGE_DYLIB.is_file() and _secure_endpoint() is not None
+    return bridge_dylib_path().is_file() and _secure_endpoint() is not None
 
 
 def _receive(stream, deadline):
@@ -89,6 +114,7 @@ def request(action, value=0, timeout=DEFAULT_TIMEOUT):
         return {"status": "unavailable", "detail": "bridge_endpoint_unavailable"}
     if not hasattr(socket, "AF_UNIX"):
         return {"status": "unavailable", "detail": "bridge_transport_unavailable"}
+    _, socket_path = _active_paths()
     request_id = uuid.uuid4().hex
     deadline = time.monotonic() + timeout
     expires = int((time.time() + timeout) * 1000)
@@ -96,7 +122,7 @@ def request(action, value=0, timeout=DEFAULT_TIMEOUT):
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as stream:
             stream.settimeout(timeout)
-            stream.connect(str(SOCKET_PATH))
+            stream.connect(str(socket_path))
             if _peer_uid(stream) != owner:
                 return {"status": "error", "detail": "bridge_peer_rejected"}
             hello = _receive(stream, deadline)

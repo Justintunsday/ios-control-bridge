@@ -63,6 +63,6 @@ Live Activities 专指锁屏 / 灵动岛活动，按 [live-activities.md](refere
 
 ## 验证与维护
 
-离线行为场景见 [evaluation.md](references/evaluation.md)。终端探测可运行 `scripts/probe_ios.sh`，自测为 `scripts/test_probe.py`。它们只提供环境和查询方法，不代表服务控制接口已经实现。
+离线行为场景见 [evaluation.md](references/evaluation.md)。在源码仓库的技能目录中，终端探测可运行 `scripts/probe_ios.sh`，自测为 `scripts/test_probe.py`。在 iOS 26 / RootHide 环境中可运行只读诊断命令 `iosctl probe-ios26` 核验二进制架构与 ObjC ABI 差异；未实机验证的私有 API 在默认模式下返回 `unavailable`（`unverified_ios26_build`）。
 
 用户要求更新技能时，只写入重复验证过的版本、来源和兼容性经验；临时设备地址、密码、容器 UUID 和对话信息保留在仓库外。

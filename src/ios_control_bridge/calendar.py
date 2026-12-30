@@ -7,32 +7,25 @@ import subprocess
 from datetime import datetime, timezone
 from uuid import UUID
 
+from .bootstrap import resolve_helper
 from .device import ios_version
 from .result import EXIT_CODES, result
+from .runtime_policy import VERIFIED_BUILD
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 NATIVE_SCHEMA = "ios-control-bridge.calendar.v1"
 NATIVE_SOURCE = "EventKit.EKEventStore"
-VERIFIED_BUILD = ("16.1.1", "20B101")
 HELPER_TIMEOUT_SECONDS = 12
 
 
 def helper_path():
-    configured = os.environ.get("ICB_CALENDAR_HELPER")
-    if configured:
-        return Path(configured).expanduser()
-    installed = Path("/var/jb/usr/local/bin/icb-calendar")
-    if installed.is_file():
-        return installed
-    return PROJECT_ROOT / "build/native/icb-calendar"
+    return resolve_helper("ICB_CALENDAR_HELPER", "icb-calendar", PROJECT_ROOT)
 
 
 def _gate(operation, request_id):
     version = ios_version()
     if version is None:
         return result(operation, "unavailable", reason="not_ios", request_id=request_id)
-    if (version.get("ProductVersion"), version.get("ProductBuildVersion")) != VERIFIED_BUILD:
-        return result(operation, "unavailable", reason="unverified_os_build", request_id=request_id)
     if not helper_path().is_file():
         return result(operation, "unavailable", reason="native_helper_missing", request_id=request_id)
     return None

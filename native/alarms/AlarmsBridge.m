@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include "../common/RuntimeABI.h"
 
 /*
  * Device-side system Clock alarm adapter using the private MobileTimer framework.
@@ -74,12 +75,15 @@ static id load_manager(void) {
     if (!handle) return nil;
     Class cls = NSClassFromString(@"MTAlarmManager");
     if (!cls) return nil;
-    manager = ((id (*)(id, SEL))objc_msgSend)((id)[cls alloc], sel_registerName("init"));
+    id allocated = [cls alloc];
+    if (!allocated || !ICBABI(allocated, "init", "@16@0:8")) return nil;
+    manager = ((id (*)(id, SEL))objc_msgSend)(allocated, sel_registerName("init"));
     return manager;
 }
 
 static NSArray *alarms(void) {
     if (!load_manager()) return nil;
+    if (!ICBABI(manager, "alarmsSync", "@16@0:8")) return nil;
     id value = ((id (*)(id, SEL))objc_msgSend)(manager, sel_registerName("alarmsSync"));
     return [value isKindOfClass:[NSArray class]] ? value : nil;
 }
@@ -136,8 +140,12 @@ static id find_alarm(NSString *identifier, BOOL *complete) {
 static id create_alarm(unsigned long long hour, unsigned long long minute, NSString *title) {
     Class cls = NSClassFromString(@"MTAlarm");
     if (!cls) return nil;
+    id allocated = [cls alloc];
+    if (!allocated || !ICBABI(allocated, "initWithHour:minute:", "@32@0:8Q16Q24")) return nil;
+    if (!ICBABI(manager, "addAlarm:", "@24@0:8@16")) return nil;
     id alarm = ((id (*)(id, SEL, unsigned long long, unsigned long long))objc_msgSend)(
-        (id)[cls alloc], sel_registerName("initWithHour:minute:"), hour, minute);
+        allocated, sel_registerName("initWithHour:minute:"), hour, minute);
+    if (!alarm) return nil;
     ((VoidSetterObject)objc_msgSend)(alarm, sel_registerName("setTitle:"), title);
     ((VoidSetterBool)objc_msgSend)(alarm, sel_registerName("setEnabled:"), YES);
     ((VoidSetterULL)objc_msgSend)(alarm, sel_registerName("setRepeatSchedule:"), 0);
@@ -164,81 +172,92 @@ static NSString *argument(int argc, char **argv, int index) {
 
 int main(int argc, char **argv) {
     @autoreleasepool {
-        if (argc < 2) return emit(error_response(@"usage"));
-        if (!load_manager()) return emit(response(@"unavailable", @{@"reason": @"framework_unavailable"}));
-        NSString *command = argument(argc, argv, 1);
-        if ([command isEqualToString:@"list"]) {
-            NSArray *rows = visible_alarms();
-            if (!rows) return emit(response(@"unavailable", @{@"reason": @"alarms_unavailable"}));
-            return emit(response(@"verified", @{@"alarms": rows, @"count": @(rows.count)}));
+        @try {
+            if (argc < 2) return emit(error_response(@"usage"));
+            if (!load_manager()) return emit(response(@"unavailable", @{@"reason": @"framework_unavailable"}));
+            NSString *command = argument(argc, argv, 1);
+            if ([command isEqualToString:@"list"]) {
+                NSArray *rows = visible_alarms();
+                if (!rows) return emit(response(@"unavailable", @{@"reason": @"alarms_unavailable"}));
+                return emit(response(@"verified", @{@"alarms": rows, @"count": @(rows.count)}));
+            }
+            if ([command isEqualToString:@"create"]) {
+                unsigned long long hour = 0, minute = 0;
+                if (argc < 5 || !parse_time(argv[2], argv[3], &hour, &minute))
+                    return emit(error_response(@"invalid_time"));
+                NSString *title = argument(argc, argv, 4);
+                if (title.length == 0 || title.length > 64) return emit(error_response(@"invalid_title"));
+                id created = create_alarm(hour, minute, title);
+                if (!created) return emit(response(@"unavailable", @{@"reason": @"private_abi_mismatch"}));
+                NSString *created_id = alarm_id(created);
+                usleep(400000);
+                BOOL complete = NO;
+                id found = created_id ? find_alarm(created_id, &complete) : nil;
+                if (!complete || !found) return emit(response(@"partial", @{@"reason": @"create_not_confirmed",
+                                                                            @"created_id": created_id ?: @""}));
+                return emit(response(@"verified", @{@"alarm": alarm_description(found), @"created_id": created_id}));
+            }
+            if ([command isEqualToString:@"update"]) {
+                if (argc < 6) return emit(error_response(@"invalid_arguments"));
+                if (!ICBABI(manager, "updateAlarm:", "@24@0:8@16"))
+                    return emit(response(@"unavailable", @{@"reason": @"private_abi_mismatch"}));
+                NSString *identifier = [argument(argc, argv, 2) uppercaseString];
+                unsigned long long hour = 0, minute = 0;
+                if (!parse_time(argv[3], argv[4], &hour, &minute))
+                    return emit(error_response(@"invalid_time"));
+                NSString *title = argument(argc, argv, 5);
+                if (title.length == 0 || title.length > 64) return emit(error_response(@"invalid_title"));
+                id alarm = find_alarm(identifier, NULL);
+                if (!alarm) return emit(error_response(@"alarm_not_found"));
+                id mutable = ((id (*)(id, SEL))objc_msgSend)(alarm, sel_registerName("mutableCopy"));
+                ((VoidSetterULL)objc_msgSend)(mutable, sel_registerName("setHour:"), hour);
+                ((VoidSetterULL)objc_msgSend)(mutable, sel_registerName("setMinute:"), minute);
+                ((VoidSetterObject)objc_msgSend)(mutable, sel_registerName("setTitle:"), title);
+                ((VoidCallObject)objc_msgSend)(manager, sel_registerName("updateAlarm:"), mutable);
+                usleep(400000);
+                id updated = find_alarm(identifier, NULL);
+                if (!updated) return emit(response(@"partial", @{@"reason": @"update_not_confirmed"}));
+                return emit(response(@"verified", @{@"alarm": alarm_description(updated)}));
+            }
+            if ([command isEqualToString:@"set_enabled"]) {
+                if (argc < 4) return emit(error_response(@"invalid_arguments"));
+                if (!ICBABI(manager, "updateAlarm:", "@24@0:8@16"))
+                    return emit(response(@"unavailable", @{@"reason": @"private_abi_mismatch"}));
+                NSString *identifier = [argument(argc, argv, 2) uppercaseString];
+                BOOL enabled = strcmp(argv[3], "1") == 0;
+                id alarm = find_alarm(identifier, NULL);
+                if (!alarm) return emit(error_response(@"alarm_not_found"));
+                id mutable = ((id (*)(id, SEL))objc_msgSend)(alarm, sel_registerName("mutableCopy"));
+                ((VoidSetterBool)objc_msgSend)(mutable, sel_registerName("setEnabled:"), enabled);
+                ((VoidCallObject)objc_msgSend)(manager, sel_registerName("updateAlarm:"), mutable);
+                usleep(400000);
+                id updated = find_alarm(identifier, NULL);
+                if (!updated) return emit(response(@"partial", @{@"reason": @"update_not_confirmed"}));
+                NSDictionary *row = alarm_description(updated);
+                if ([row[@"enabled"] boolValue] != enabled)
+                    return emit(response(@"partial", @{@"reason": @"readback_mismatch", @"alarm": row}));
+                return emit(response(@"verified", @{@"alarm": row}));
+            }
+            if ([command isEqualToString:@"delete"]) {
+                if (argc < 3) return emit(error_response(@"invalid_arguments"));
+                if (!ICBABI(manager, "removeAlarm:", "@24@0:8@16"))
+                    return emit(response(@"unavailable", @{@"reason": @"private_abi_mismatch"}));
+                NSString *identifier = [argument(argc, argv, 2) uppercaseString];
+                BOOL complete = NO;
+                id alarm = find_alarm(identifier, &complete);
+                if (!complete) return emit(response(@"unavailable", @{@"reason": @"alarms_unavailable"}));
+                if (!alarm) return emit(error_response(@"alarm_not_found"));
+                ((VoidCallObject)objc_msgSend)(manager, sel_registerName("removeAlarm:"), alarm);
+                usleep(400000);
+                id still = find_alarm(identifier, &complete);
+                if (!complete) return emit(response(@"partial", @{@"reason": @"readback_unavailable", @"alarm_id": identifier}));
+                if (still) return emit(response(@"partial", @{@"reason": @"delete_not_confirmed"}));
+                return emit(response(@"verified", @{@"deleted": @YES, @"alarm_id": identifier,
+                                                    @"readback_complete": @YES}));
+            }
+            return emit(error_response(@"unsupported_command"));
+        } @catch (__unused NSException *exception) {
+            return emit(response(@"unavailable", @{@"reason": @"private_call_exception"}));
         }
-        if ([command isEqualToString:@"create"]) {
-            unsigned long long hour = 0, minute = 0;
-            if (argc < 5 || !parse_time(argv[2], argv[3], &hour, &minute))
-                return emit(error_response(@"invalid_time"));
-            NSString *title = argument(argc, argv, 4);
-            if (title.length == 0 || title.length > 64) return emit(error_response(@"invalid_title"));
-            id created = create_alarm(hour, minute, title);
-            NSString *created_id = alarm_id(created);
-            usleep(400000);
-            BOOL complete = NO;
-            id found = created_id ? find_alarm(created_id, &complete) : nil;
-            if (!complete || !found) return emit(response(@"partial", @{@"reason": @"create_not_confirmed",
-                                                                        @"created_id": created_id ?: @""}));
-            return emit(response(@"verified", @{@"alarm": alarm_description(found), @"created_id": created_id}));
-        }
-        if ([command isEqualToString:@"update"]) {
-            if (argc < 6) return emit(error_response(@"invalid_arguments"));
-            NSString *identifier = [argument(argc, argv, 2) uppercaseString];
-            unsigned long long hour = 0, minute = 0;
-            if (!parse_time(argv[3], argv[4], &hour, &minute))
-                return emit(error_response(@"invalid_time"));
-            NSString *title = argument(argc, argv, 5);
-            if (title.length == 0 || title.length > 64) return emit(error_response(@"invalid_title"));
-            id alarm = find_alarm(identifier, NULL);
-            if (!alarm) return emit(error_response(@"alarm_not_found"));
-            id mutable = ((id (*)(id, SEL))objc_msgSend)(alarm, sel_registerName("mutableCopy"));
-            ((VoidSetterULL)objc_msgSend)(mutable, sel_registerName("setHour:"), hour);
-            ((VoidSetterULL)objc_msgSend)(mutable, sel_registerName("setMinute:"), minute);
-            ((VoidSetterObject)objc_msgSend)(mutable, sel_registerName("setTitle:"), title);
-            ((VoidCallObject)objc_msgSend)(manager, sel_registerName("updateAlarm:"), mutable);
-            usleep(400000);
-            id updated = find_alarm(identifier, NULL);
-            if (!updated) return emit(response(@"partial", @{@"reason": @"update_not_confirmed"}));
-            return emit(response(@"verified", @{@"alarm": alarm_description(updated)}));
-        }
-        if ([command isEqualToString:@"set_enabled"]) {
-            if (argc < 4) return emit(error_response(@"invalid_arguments"));
-            NSString *identifier = [argument(argc, argv, 2) uppercaseString];
-            BOOL enabled = strcmp(argv[3], "1") == 0;
-            id alarm = find_alarm(identifier, NULL);
-            if (!alarm) return emit(error_response(@"alarm_not_found"));
-            id mutable = ((id (*)(id, SEL))objc_msgSend)(alarm, sel_registerName("mutableCopy"));
-            ((VoidSetterBool)objc_msgSend)(mutable, sel_registerName("setEnabled:"), enabled);
-            ((VoidCallObject)objc_msgSend)(manager, sel_registerName("updateAlarm:"), mutable);
-            usleep(400000);
-            id updated = find_alarm(identifier, NULL);
-            if (!updated) return emit(response(@"partial", @{@"reason": @"update_not_confirmed"}));
-            NSDictionary *row = alarm_description(updated);
-            if ([row[@"enabled"] boolValue] != enabled)
-                return emit(response(@"partial", @{@"reason": @"readback_mismatch", @"alarm": row}));
-            return emit(response(@"verified", @{@"alarm": row}));
-        }
-        if ([command isEqualToString:@"delete"]) {
-            if (argc < 3) return emit(error_response(@"invalid_arguments"));
-            NSString *identifier = [argument(argc, argv, 2) uppercaseString];
-            BOOL complete = NO;
-            id alarm = find_alarm(identifier, &complete);
-            if (!complete) return emit(response(@"unavailable", @{@"reason": @"alarms_unavailable"}));
-            if (!alarm) return emit(error_response(@"alarm_not_found"));
-            ((VoidCallObject)objc_msgSend)(manager, sel_registerName("removeAlarm:"), alarm);
-            usleep(400000);
-            id still = find_alarm(identifier, &complete);
-            if (!complete) return emit(response(@"partial", @{@"reason": @"readback_unavailable", @"alarm_id": identifier}));
-            if (still) return emit(response(@"partial", @{@"reason": @"delete_not_confirmed"}));
-            return emit(response(@"verified", @{@"deleted": @YES, @"alarm_id": identifier,
-                                                @"readback_complete": @YES}));
-        }
-        return emit(error_response(@"unsupported_command"));
     }
 }

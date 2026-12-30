@@ -16,7 +16,7 @@ device terminal for those operations. Pairing does not provide an SSH channel.
 
 Use Python 3.9+ and updated copies of both bridges. iOSRemoteBridge must include
 `automation/mcp_stdio.py` and `mcp_tools.py`. New upstream rootless builds include
-these under `/var/jb/usr/lib/iosremotebridge`; a source checkout works too.
+these under `/var/jb/usr/lib/iosremotebridge-opencode`; a source checkout works too.
 Reuse an existing private pairing JSON. Its contents are never copied into
 OpenCode configuration or the generated instructions.
 

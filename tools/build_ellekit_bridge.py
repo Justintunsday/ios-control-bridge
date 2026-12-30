@@ -19,9 +19,12 @@ import time
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-TWEAK_DIR = Path("/var/jb/usr/lib/TweakInject")
-COMMAND_DIR = Path("/var/jb/var/run/ios-control-bridge")
-DEFAULT_SDK = Path("/var/jb/opt/sdks/iPhoneOS16.5.sdk")
+sys.path.insert(0, str(ROOT / "src"))
+from ios_control_bridge.bootstrap import jbpath, resolve_executable, resolve_spring_runtime_dir
+
+TWEAK_DIR = jbpath("usr/lib/TweakInject") or Path("/usr/lib/TweakInject")
+COMMAND_DIR = resolve_spring_runtime_dir()
+DEFAULT_SDK = jbpath("opt/sdks/iPhoneOS16.5.sdk") or Path("/opt/sdks/iPhoneOS16.5.sdk")
 
 
 def run(args, seconds=180):
@@ -30,7 +33,11 @@ def run(args, seconds=180):
     if process.returncode != 0:
         raise RuntimeError("%s failed: %s" % (args[0], process.stderr[-4000:]))
     return {"tool": Path(str(args[0])).name, "exit": process.returncode,
-            "stdout": process.stdout[-2000:], "stderr": process.stderr[-4000:]}
+            "stdout": out_tail(process.stdout, 2000), "stderr": out_tail(process.stderr, 4000)}
+
+
+def out_tail(text, limit):
+    return text[-limit:]
 
 
 def digest(path):
@@ -46,26 +53,31 @@ def main():
     args = parser.parse_args()
     if sys.platform != "darwin":
         raise RuntimeError("build requires the device Apple toolchain")
-    if os.geteuid() != 0:
+    if os.geteuid() != 0 and not args.build_only:
         raise RuntimeError("run as root: sudo python3 tools/build_ellekit_bridge.py")
     import pwd
     sdk = Path(args.sdk)
     if not sdk.is_dir():
         raise RuntimeError("set ICB_SDK or --sdk to an installed iPhoneOS SDK")
-    tools = {name: shutil.which(name) for name in ("clang", "ldid")}
-    if not all(tools.values()):
-        raise RuntimeError("clang and ldid are required")
+    clang_bin = shutil.which("clang")
+    codesign_bin = shutil.which("codesign")
+    ldid_bin = shutil.which("ldid")
+    if not clang_bin or not (codesign_bin or ldid_bin):
+        raise RuntimeError("clang and codesign (or ldid) are required")
     source = ROOT / "native/ellekit"
     build = ROOT / "build/native"
     build.mkdir(parents=True, exist_ok=True)
     stage = Path(tempfile.mkdtemp(prefix="ellekit-", dir=str(build)))
     binary = stage / "icbridge.dylib"
     steps = [
-        run([tools["clang"], "-target", "arm64e-apple-ios16.1", "-isysroot", sdk,
+        run([clang_bin, "-target", "arm64e-apple-ios16.1", "-isysroot", sdk,
              "-dynamiclib", "-fno-objc-arc", "-O1", "-Wall",
              source / "SpringBridge.m", "-framework", "Foundation", "-o", binary]),
-        run([tools["ldid"], "-S", binary], 20),
     ]
+    if codesign_bin:
+        steps.append(run([codesign_bin, "--force", "--sign", "-", "--timestamp=none", binary], 20))
+    else:
+        steps.append(run([ldid_bin, "-S", binary], 20))
     plist = plistlib.loads((source / "icbridge.plist").read_bytes())
     plist_path = TWEAK_DIR / "icbridge.plist"
     destination, backup = binary, None
@@ -80,8 +92,8 @@ def main():
             raise RuntimeError("untrusted IPC directory owner")
         os.chmod(COMMAND_DIR, 0o700)
         os.chown(COMMAND_DIR, mobile.pw_uid, mobile.pw_gid)
-        legacy = Path("/var/jb/var/lib/icb")
-        if legacy.exists() or legacy.is_symlink():
+        legacy = jbpath("var/lib/icb")
+        if legacy and (legacy.exists() or legacy.is_symlink()):
             old = legacy.lstat()
             if not stat.S_ISDIR(old.st_mode) or old.st_uid != 0:
                 raise RuntimeError("untrusted legacy IPC directory")
@@ -108,7 +120,8 @@ def main():
         os.chown(temporary, 0, 0)
         os.replace(temporary, plist_path)
         if args.respring:
-            run(["/var/jb/usr/bin/killall", "-9", "SpringBoard"], 10)
+            killall = resolve_executable("killall", "usr/bin/killall", "bin/killall") or "killall"
+            run([killall, "-9", "SpringBoard"], 10)
     manifest = {
         "project": "ios-control-bridge",
         "component": "ellekit-springbridge",

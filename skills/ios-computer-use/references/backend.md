@@ -4,10 +4,10 @@
 使用配置中的证书固定和配对，不重新生成凭据，也不把 token 放进参数或日志。
 这是 TLS / IRB1 协议，普通 VNC 客户端不能替代。
 
-包内后端位于 `/var/jb/usr/lib/iosremotebridge`，Python 3.9+ 无依赖入口：
+包内后端位于 `/var/jb/usr/lib/iosremotebridge-opencode`，Python 3.9+ 无依赖入口：
 
 ```sh
-cd /var/jb/usr/lib/iosremotebridge
+cd /var/jb/usr/lib/iosremotebridge-opencode
 python3 -S -m automation.mcp_stdio --config /absolute/private/client-config.json --control
 ```
 
@@ -27,7 +27,7 @@ MCP connected 或 doctor 成功只验证适配器发现，不代表手机解锁�
 
 其他客户端可发现这个完整技能目录，或在支持的技能路径设置中引用它。
 不要同时发现同名技能的多份副本。OpenCode v2.2.5 支持在配置的 `skills`
-数组中加入 `/var/jb/usr/lib/iosremotebridge/skills`；按实际版本核对配置格式。
+数组中加入 `/var/jb/usr/lib/ios-control-bridge/skills`；按实际版本核对配置格式。
 
 上游：[iOSRemoteBridge](https://github.com/Justintunsday/iOSRemoteBridge)，
 [自动化接口](https://github.com/Justintunsday/iOSRemoteBridge/blob/main/docs/AUTOMATION.md)。
