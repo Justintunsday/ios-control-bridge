@@ -179,8 +179,10 @@ def collect_package_payload(scheme: str, binaries_dir: Path | None) -> tuple[dic
     # entry point with -B. Keep the public native iosctl launcher separate.
     put("usr/lib/ios-control-bridge/bin/iosctl", (ROOT / "bin/iosctl").read_bytes(), 0o755)
     for guide in ("ios-control-bridge", "ios-computer-use"):
-        rel = f"skills/{guide}/SKILL.md"
-        put(f"usr/lib/ios-control-bridge/{rel}", (ROOT / rel).read_bytes(), 0o644)
+        folder = ROOT / "skills" / guide
+        for doc in [folder / "SKILL.md", *sorted((folder / "references").glob("*.md"))]:
+            rel = doc.relative_to(ROOT).as_posix()
+            put(f"usr/lib/ios-control-bridge/{rel}", doc.read_bytes(), 0o644)
 
     # 2. Schemas & verification script
     for schema_file in sorted((ROOT / "schemas").glob("*.json")):

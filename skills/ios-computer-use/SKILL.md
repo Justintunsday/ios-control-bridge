@@ -5,8 +5,8 @@ description: 通过已配对的 iOSRemoteBridge 观察和操作 iPhone 的可视
 
 # iOS Computer Use
 
-使用已有配对和用户授权。技能随 iOSRemoteBridge 安装在
-`/var/jb/usr/lib/iosremotebridge/skills/ios-computer-use`；连接与客户端配置见
+使用已有配对和用户授权。本指南随 Control API 安装在
+`/var/jb/usr/lib/ios-control-bridge/skills/ios-computer-use`；连接与客户端配置见
 [backend.md](references/backend.md)。技能本身不建立设备连接。
 
 ## 观察与操作
